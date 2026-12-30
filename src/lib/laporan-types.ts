@@ -8,14 +8,28 @@
  * Definisi:
  *  - Pemasukan  = total penjualan (offline + commerce) + total cash_in pesanan
  *  - Pengeluaran = total pembelian (PO incl. PPN) + konsinyasi yg dibayar ke
- *                  supplier + total cash_out pesanan
+ *                  supplier + total cash_out pesanan + pengeluaran pribadi toko
+ *                  (prive, dari fitur Pengeluaran)
  *  - Laba bersih = Pemasukan − Pengeluaran
+ *  - Posisi aset (kumulatif s.d. akhir periode) = Modal Awal + Pemasukan −
+ *    Pengeluaran. Hutang supplier & piutang pelanggan ditampilkan terpisah
+ *    sebagai informasi posisi dan TIDAK dihitung ulang pada Aset (anti double
+ *    counting: pembelian tempo sudah masuk pos Pembelian, penjualan kredit sudah
+ *    masuk pos Pemasukan).
  *
  * Envelope konsisten: { ok: true, data } / { ok: false, error }.
  * Client-safe: type-only, tanpa server imports.
  */
 
 export type LaporanTipe = "daily" | "monthly" | "yearly" | "custom";
+
+/** Input parameter laporan yang sudah tervalidasi (hasil parseLaporanParams). */
+export interface LaporanParamsInput {
+  tipe: LaporanTipe;
+  /** "YYYY-MM-DD" / "YYYY-MM" / "YYYY" — string kosong berarti pakai default. */
+  dateFrom: string;
+  dateTo: string;
+}
 
 export type LaporanErrorCode =
   | "VALIDATION_ERROR"
@@ -66,6 +80,52 @@ export interface LaporanCashRow {
   keterangan: string;
 }
 
+/** Baris pengeluaran pribadi toko (prive) dari fitur Pengeluaran. */
+export interface LaporanPengeluaranRow {
+  noPengeluaran: string;
+  tanggal: string;
+  keterangan: string;
+  jumlah: number;
+}
+
+/** Entri modal awal / setoran modal toko (kumulatif s.d. akhir periode laporan). */
+export interface LaporanModalAwalRow {
+  /** Tanggal entri, "YYYY-MM-DD" (DATE murni — tanpa zona waktu). */
+  tanggal: string;
+  keterangan: string | null;
+  jumlah: number;
+}
+
+/**
+ * Baris hutang usaha ke supplier (pembelian Kredit/tempo) yang belum lunas
+ * pada akhir periode laporan. INFORMASI POSISI — pembeliannya sudah tercatat
+ * penuh pada pos Pembelian, jadi sisa hutang TIDAK mengurangi angka Aset.
+ */
+export interface LaporanHutangRow {
+  noPembelian: string;
+  tanggal: string;
+  supplier: string;
+  /** Jatuh tempo, "YYYY-MM-DD" (DATE) — null bila tidak ada. */
+  jatuhTempo: string | null;
+  grandTotal: number;
+  totalDibayar: number;
+  sisaHutang: number;
+}
+
+/**
+ * Baris piutang pelanggan (penjualan Kredit) yang belum lunas pada akhir
+ * periode laporan. INFORMASI POSISI — penjualannya sudah tercatat penuh pada
+ * pos Pemasukan, jadi sisa piutang TIDAK menambah angka Aset.
+ */
+export interface LaporanPiutangRow {
+  noPesanan: string;
+  tanggal: string;
+  pelanggan: string | null;
+  total: number;
+  totalDibayar: number;
+  sisaPiutang: number;
+}
+
 // ---------------------------------------------------------------------------
 // Ringkasan
 // ---------------------------------------------------------------------------
@@ -82,6 +142,18 @@ export interface LaporanSummary {
   totalPengeluaran: number;
   labaBersih: number;
   jumlahTransaksi: number;    // total pesanan (bukan dibatalkan/dikembalikan)
+  /**
+   * Posisi aset kumulatif s.d. akhir periode laporan.
+   * `aset = totalModalAwal + totalPemasukanKumulatif − totalPengeluaranKumulatif`.
+   * Hutang/piutang TIDAK ikut dihitung di sini (anti double counting — lihat
+   * `LaporanHutangRow`/`LaporanPiutangRow`); keduanya informasi posisi saja.
+   */
+  totalModalAwal: number;
+  totalPemasukanKumulatif: number;
+  totalPengeluaranKumulatif: number;
+  aset: number;
+  totalHutang: number;
+  totalPiutang: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,5 +174,12 @@ export interface LaporanDTO {
     pembelian: LaporanPembelianRow[];
     konsinyasi: LaporanKonsinyasiRow[];
     cashFlow: LaporanCashRow[];
+    pengeluaran: LaporanPengeluaranRow[];
+    /** Semua entri modal awal s.d. akhir periode (kumulatif, bukan per segmen). */
+    modalAwal: LaporanModalAwalRow[];
+    /** Hutang supplier belum lunas s.d. akhir periode — informasi posisi. */
+    hutang: LaporanHutangRow[];
+    /** Piutang pelanggan belum lunas s.d. akhir periode — informasi posisi. */
+    piutang: LaporanPiutangRow[];
   };
 }

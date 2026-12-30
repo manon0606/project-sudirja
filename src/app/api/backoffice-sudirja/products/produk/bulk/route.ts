@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import {
   upsertProdukBySku,
   validateProdukBody,
@@ -20,6 +20,8 @@ import { toWebpDataUrl } from "@/lib/image";
  * Hasil: { success (jumlah produk unik), failures: [{row, sku, message}] }.
  */
 export async function POST(request: NextRequest) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
 

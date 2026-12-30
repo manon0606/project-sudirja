@@ -32,12 +32,17 @@ const FEATURE_LABELS: Record<string, string> = {
   promo: "Promo",
   user: "User & Role",
   pembelian: "Pembelian",
+  hutang: "Hutang",
   konsinyasi: "Konsinyasi",
+  pengiriman: "Pengiriman",
   laporan: "Laporan",
+  "modal-awal": "Modal Awal",
   pelanggan: "Pelanggan",
   supplier: "Supplier",
   commerce: "Commerce",
   pemetaan: "Pemetaan & Ongkir",
+  "tarik-tunai": "Tarik Tunai",
+  pengeluaran: "Pengeluaran",
   settings: "Settings (API Key)",
 };
 
@@ -48,10 +53,12 @@ const FEATURE_GROUPS: Array<{ group: string; codes: string[] }> = [
   { group: "Produk", codes: ["produk"] },
   { group: "Stok", codes: ["stok"] },
   { group: "Pembelian", codes: ["pembelian"] },
+  { group: "Hutang", codes: ["hutang"] },
   { group: "Konsinyasi", codes: ["konsinyasi"] },
+  { group: "Pengiriman", codes: ["pengiriman"] },
   { group: "Pemasaran", codes: ["promo"] },
-  { group: "Laporan", codes: ["laporan"] },
-  { group: "Lainnya", codes: ["pelanggan", "supplier", "commerce", "pemetaan"] },
+  { group: "Laporan", codes: ["laporan", "modal-awal"] },
+  { group: "Lainnya", codes: ["pelanggan", "supplier", "commerce", "pemetaan", "tarik-tunai", "pengeluaran"] },
   { group: "Pengaturan", codes: ["user", "settings"] },
 ];
 
@@ -253,7 +260,7 @@ function UserForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, r
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3 flex-shrink-0">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3 flex-shrink-0">
           <button type="button" onClick={onClose}
             className="flex-1 py-3 rounded-lg border-2 transition-colors hover:bg-red-50"
             style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -371,7 +378,7 @@ function RoleSection() {
             </button>
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {FEATURE_GROUPS.map((g) => {
             const allSel = g.codes.every((c) => perms.includes(c));
             const someSel = g.codes.some((c) => perms.includes(c));
@@ -450,7 +457,7 @@ function RoleSection() {
                 <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {formError}</p>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                   Kode Role <span style={{ color: '#e40b18' }}>*</span>
@@ -473,7 +480,7 @@ function RoleSection() {
             </div>
             {renderPermEditor(newPerms, setNewPerms)}
           </div>
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3 flex-shrink-0">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3 flex-shrink-0">
             <button onClick={() => setShowCreate(false)}
               className="flex-1 py-3 rounded-lg border-2 transition-colors hover:bg-red-50"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -519,7 +526,7 @@ function RoleSection() {
             )}
             {renderPermEditor(editPerms, setEditPerms)}
           </div>
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3 flex-shrink-0">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3 flex-shrink-0">
             <button onClick={() => setEditingRole(null)}
               className="flex-1 py-3 rounded-lg border-2 transition-colors hover:bg-red-50"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -556,7 +563,7 @@ function RoleSection() {
               Data role yang sudah dihapus tidak dapat dikembalikan.
             </p>
           </div>
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
             <button onClick={() => setDeletingRole(null)}
               className="flex-1 py-3 rounded-lg border-2 transition-colors hover:bg-red-50"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -573,7 +580,7 @@ function RoleSection() {
 
       {/* Header */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Shield className="w-5 h-5" style={{ color: '#27b446' }} />
             <div>
@@ -594,7 +601,7 @@ function RoleSection() {
           <div className="py-12 text-center"><p style={{ color: '#1a0408', opacity: 0.6 }}>Memuat role...</p></div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[720px] lg:min-w-0">
               <thead>
                 <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                   <th className="px-6 py-4 text-left" style={{ color: '#000000' }}>ID Role</th>
@@ -862,7 +869,7 @@ function KomisiSection() {
       {/* Edit nilai komisi modal */}
       {editingRole !== null && (
         <Modal onClose={() => setEditingRole(null)} className="bg-white rounded-2xl w-full max-w-sm mx-4 shadow-2xl overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+          <div className="px-6 py-4 border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 style={{ color: '#000000' }}>Edit Nilai Komisi</h2>
               <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.7 }}>{roleLabel(editingRole)}</p>
@@ -893,7 +900,7 @@ function KomisiSection() {
               Nilai sebelumnya: {editTarget?.persenKomisi ?? 0}%
             </p>
           </div>
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
             <button onClick={() => setEditingRole(null)}
               className="flex-1 py-3 rounded-lg border-2 transition-colors hover:bg-red-50"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -926,7 +933,7 @@ function KomisiSection() {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full">
+            <table className="w-full min-w-[640px] lg:min-w-0">
               <thead>
                 <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                   <th className="px-6 py-4 text-left" style={{ color: '#000000' }}>Role</th>
@@ -1021,7 +1028,7 @@ function KomisiSection() {
         </div>
 
         <div className="px-6 py-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
-          <div className="flex-1 relative" style={{ minWidth: '200px' }}>
+          <div className="flex-1 min-w-[220px] relative" style={{ minWidth: '200px' }}>
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4" style={{ color: '#1a0408', opacity: 0.4 }} />
             <input
               type="text" placeholder="Cari nama atau username..." value={search}
@@ -1057,7 +1064,7 @@ function KomisiSection() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full">
+          <table className="w-full min-w-[720px] lg:min-w-0">
             <thead>
               <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                 <th className="px-6 py-4 text-left" style={{ color: '#000000' }}>User</th>
@@ -1112,7 +1119,7 @@ function KomisiSection() {
         </div>
 
         {!loading && rekap.length > 0 && (
-          <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+          <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
             <span style={{ color: '#1a0408', opacity: 0.7 }}>
               Menampilkan {rekap.length} dari {total} user
             </span>
@@ -1160,7 +1167,7 @@ function KomisiSection() {
 
           {/* Filter transaksi (client-side atas data yang dimuat) */}
           <div className="px-6 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2 flex-shrink-0">
-            <div className="flex-1 relative" style={{ minWidth: '180px' }}>
+            <div className="flex-1 min-w-[220px] relative" style={{ minWidth: '180px' }}>
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4" style={{ color: '#1a0408', opacity: 0.4 }} />
               <input type="text" placeholder="Cari no. pesanan atau nama..." value={transaksiSearch}
                 onChange={(e) => setTransaksiSearch(e.target.value)}
@@ -1205,7 +1212,8 @@ function KomisiSection() {
                 <p style={{ color: '#1a0408', opacity: 0.5 }}>Tidak ada transaksi komisi ditemukan</p>
               </div>
             ) : (
-              <table className="w-full">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] lg:min-w-0">
                 <thead>
                   <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                     <th className="px-5 py-3 text-left text-sm" style={{ color: '#000000' }}>Tanggal</th>
@@ -1237,6 +1245,7 @@ function KomisiSection() {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
           </div>
 
@@ -1443,13 +1452,13 @@ export default function User() {
   const roleLabelOf = (role: string) => roles.find((r) => r.name === role)?.label ?? role;
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="user" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl mb-1" style={{ color: '#000000' }}>Manajemen User</h1>
               <p style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -1458,7 +1467,7 @@ export default function User() {
             </div>
 
             {tab === "users" && selected.size > 0 ? (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <span style={{ color: '#1a0408' }}>{selected.size} user dipilih</span>
                 <button onClick={() => void bulkSetActive(true)} disabled={busy}
                   className="px-4 py-2 rounded-lg text-white transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -1472,7 +1481,7 @@ export default function User() {
                 </button>
               </div>
             ) : tab === "users" ? (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button onClick={() => void exportData()}
                   className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
                   style={{ borderColor: '#27b446', color: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}
@@ -1520,7 +1529,7 @@ export default function User() {
         </div>
 
         {/* Tabs: User | Role & Akses | Komisi */}
-        <div className="bg-white border-b border-gray-200 px-8">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8">
           <div className="flex">
             {([
               { id: "users" as Tab, label: "User", Icon: Users },
@@ -1542,19 +1551,19 @@ export default function User() {
         </div>
 
         {tab === "roles" ? (
-          <div className="flex-1 overflow-auto p-8">
+          <div className="flex-1 overflow-auto p-4 md:p-8">
             <RoleSection />
           </div>
         ) : tab === "komisi" ? (
-          <div className="flex-1 overflow-auto p-8">
+          <div className="flex-1 overflow-auto p-4 md:p-8">
             <KomisiSection />
           </div>
         ) : (
           <>
             {/* Filter Section */}
-            <div className="bg-white border-b border-gray-200 px-8 py-4">
-              <div className="flex items-center gap-4">
-                <div className="flex-1 relative">
+            <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex-1 min-w-[220px] relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
                   <input type="text" placeholder="Cari berdasarkan ID, username, atau nama..." value={search}
                     onChange={(e) => { setSearch(e.target.value); setPage(1); }}
@@ -1581,7 +1590,7 @@ export default function User() {
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-auto p-8">
+            <div className="flex-1 overflow-auto p-4 md:p-8">
               {error && (
                 <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
                   <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
@@ -1594,7 +1603,7 @@ export default function User() {
                 ) : items.length > 0 ? (
                   <>
                     <div className="overflow-x-auto">
-                      <table className="w-full">
+                      <table className="w-full min-w-[900px] lg:min-w-0">
                         <thead>
                           <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                             <th className="px-6 py-4 text-center" style={{ width: '50px' }}>
@@ -1688,7 +1697,7 @@ export default function User() {
                     </div>
 
                     {/* Pagination */}
-                    <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                    <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                         <div className="relative">

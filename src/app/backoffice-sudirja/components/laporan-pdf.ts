@@ -5,7 +5,8 @@
  * header "Laporan Keuangan" + ID + periode + tanggal cetak, lalu seksi
  * Ringkasan Total, Ringkasan Penjualan, Metode Pembayaran, Laporan Per Jam,
  * dan tabel rincian per seksi (Transaksi POS, Transaksi Online, Pembelian
- * Stok, Konsinyasi, Cash In, Cash Out) dengan total berwarna di baris judul.
+ * Stok, Konsinyasi, Cash In, Cash Out, Pengeluaran) dengan total berwarna di
+ * baris judul.
  *
  * Seksi desain yang datanya tidak ada di LaporanDTO dilewati (lihat notes
  * di task): "Produk Terlaris" (butuh data per item produk) dan kolom
@@ -110,6 +111,8 @@ interface SectionOpts {
   rightCols?: number[];
   /** Penekanan baris (mis. baris TOTAL berwarna). */
   emphasize?: (rowIndex: number) => Emphasis | null;
+  /** Teks pengganti "Tidak ada data" saat tabel kosong. */
+  emptyText?: string;
 }
 
 export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
@@ -188,7 +191,7 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
       doc.setFont("helvetica", "italic");
       doc.setFontSize(8.5);
       doc.setTextColor(GRAY[0], GRAY[1], GRAY[2]);
-      doc.text("Tidak ada data", MARGIN, titleY + 6);
+      doc.text(opts.emptyText ?? "Tidak ada data", MARGIN, titleY + 6);
       y = titleY + 12;
       return;
     }
@@ -247,6 +250,16 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
   const onlineRows = penjualan.filter((r) => r.asal === "commerce");
   const cashIn = report.rincian.cashFlow.filter((r) => r.tipe === "in");
   const cashOut = report.rincian.cashFlow.filter((r) => r.tipe === "out");
+  // Riwayat laporan lama bisa belum punya `pengeluaran`.
+  const pengeluaran = report.rincian.pengeluaran ?? [];
+  const totalPengeluaranPrive = pengeluaran.reduce((a, r) => a + r.jumlah, 0);
+  // Riwayat laporan lama bisa belum punya rincian posisi aset.
+  const modalAwal = report.rincian.modalAwal ?? [];
+  const hutang = report.rincian.hutang ?? [];
+  const piutang = report.rincian.piutang ?? [];
+  const totalModalAwal = modalAwal.reduce((a, r) => a + r.jumlah, 0);
+  const totalHutang = hutang.reduce((a, r) => a + r.sisaHutang, 0);
+  const totalPiutang = piutang.reduce((a, r) => a + r.sisaPiutang, 0);
 
   // Pembelian: totalPembelian sudah termasuk biaya bahan repack, grandTotal
   // = totalPembelian + PPN, estimasiLaba sudah dihitung server (alokasi HPP
@@ -276,14 +289,29 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
       ["   ↳ termasuk biaya bahan repack", rp(totalBiayaRepack)],
       ["Konsinyasi dibayar ke supplier", rp(s.totalKonsinyasiDibayar)],
       ["+ Cash Out", rp(s.totalCashOut)],
+      ["+ Pengeluaran pribadi (prive)", rp(totalPengeluaranPrive)],
       ["TOTAL PENGELUARAN", rp(s.totalPengeluaran)],
       [`LABA BERSIH (${s.jumlahTransaksi} transaksi)`, rp(s.labaBersih)],
+      ["Modal Awal (kumulatif)", rp(s.totalModalAwal ?? totalModalAwal)],
+      ["Pemasukan (kumulatif s.d. akhir periode)", rp(s.totalPemasukanKumulatif ?? 0)],
+      ["Pengeluaran (kumulatif s.d. akhir periode)", rp(s.totalPengeluaranKumulatif ?? 0)],
+      ["ASET", rp(s.aset ?? 0)],
+      ["Hutang (kewajiban) — informasi posisi", rp(s.totalHutang ?? totalHutang)],
+      ["Piutang (tagihan) — informasi posisi", rp(s.totalPiutang ?? totalPiutang)],
+      [{
+        content: "Hutang berasal dari pembelian tempo yang sudah tercatat pada pos Pembelian, dan piutang berasal dari penjualan kredit yang sudah tercatat pada Pemasukan — keduanya ditampilkan sebagai informasi dan tidak dihitung ulang pada Aset.",
+        colSpan: 2,
+        styles: { fontStyle: "italic" as const, textColor: GRAY, halign: "left" as const },
+      }],
     ],
     emphasize: (i) => {
       if (i === 3) return { color: GREEN, bold: true };
       if (i === 5) return { color: GRAY };
-      if (i === 8) return { color: RED, bold: true };
-      if (i === 9) return { color: s.labaBersih >= 0 ? GREEN : RED, bold: true, size: 10 };
+      if (i === 9) return { color: RED, bold: true };
+      if (i === 10) return { color: s.labaBersih >= 0 ? GREEN : RED, bold: true, size: 10 };
+      if (i === 13) return { color: (s.aset ?? 0) >= 0 ? GREEN : RED, bold: true, size: 10 };
+      if (i === 14 || i === 15) return { color: GRAY };
+      if (i === 16) return { color: GRAY, size: 7 };
       return null;
     },
   });
@@ -457,6 +485,122 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
       r.keterangan,
       rp(r.jumlah),
     ]),
+  });
+
+  // ------------------------------------------------------------------
+  // 11. Pengeluaran (pengeluaran pribadi toko / prive) — desain: kolom
+  //     Nomor | Tanggal | Keterangan | Nilai Pengeluaran + baris TOTAL.
+  // ------------------------------------------------------------------
+  const pengeluaranRows: CellInput[][] = pengeluaran.map((r) => [
+    r.noPengeluaran,
+    fmtWib(r.tanggal, "dd MMM yyyy"),
+    r.keterangan,
+    rp(r.jumlah),
+  ]);
+  if (pengeluaranRows.length > 0) {
+    pengeluaranRows.push([
+      { content: "TOTAL", colSpan: 3, styles: { halign: "left" } },
+      rp(totalPengeluaranPrive),
+    ]);
+  }
+
+  addSection({
+    title: "Pengeluaran",
+    titleColor: RED,
+    total: { value: totalPengeluaranPrive, color: RED },
+    emptyText: "Belum ada transaksi Pengeluaran pada laporan",
+    head: ["Nomor", "Tanggal", "Keterangan", "Nilai Pengeluaran"],
+    widths: [55, 34, 130, 50],
+    rightCols: [3],
+    rows: pengeluaranRows,
+    emphasize: (i) => (i === pengeluaranRows.length - 1 ? { color: BLACK, bold: true } : null),
+  });
+
+  // ------------------------------------------------------------------
+  // 12. Modal Awal (kumulatif s.d. akhir periode) — Tanggal | Keterangan | Jumlah + TOTAL
+  // ------------------------------------------------------------------
+  const modalAwalRows: CellInput[][] = modalAwal.map((r) => [
+    fmtWib(r.tanggal, "dd MMM yyyy"),
+    r.keterangan ?? "-",
+    rp(r.jumlah),
+  ]);
+  if (modalAwalRows.length > 0) {
+    modalAwalRows.push([
+      { content: "TOTAL", colSpan: 2, styles: { halign: "left" } },
+      rp(totalModalAwal),
+    ]);
+  }
+  addSection({
+    title: "Modal Awal",
+    titleColor: GREEN,
+    total: { value: totalModalAwal, color: GREEN },
+    emptyText: "Belum ada catatan Modal Awal",
+    head: ["Tanggal", "Keterangan", "Jumlah"],
+    widths: [40, 179, 50],
+    rightCols: [2],
+    rows: modalAwalRows,
+    emphasize: (i) => (i === modalAwalRows.length - 1 ? { color: BLACK, bold: true } : null),
+  });
+
+  // ------------------------------------------------------------------
+  // 13. Hutang (kewajiban — informasi posisi) — No. Pembelian | Tanggal |
+  //     Supplier | Jatuh Tempo | Total | Dibayar | Sisa Hutang + TOTAL
+  // ------------------------------------------------------------------
+  const hutangRows: CellInput[][] = hutang.map((r) => [
+    r.noPembelian,
+    fmtWib(r.tanggal, "dd MMM yyyy"),
+    r.supplier || "-",
+    r.jatuhTempo ? fmtWib(r.jatuhTempo, "dd MMM yyyy") : "-",
+    rp(r.grandTotal),
+    rp(r.totalDibayar),
+    rp(r.sisaHutang),
+  ]);
+  if (hutangRows.length > 0) {
+    hutangRows.push([
+      { content: "TOTAL", colSpan: 6, styles: { halign: "left" } },
+      rp(totalHutang),
+    ]);
+  }
+  addSection({
+    title: "Hutang (kewajiban — informasi posisi)",
+    titleColor: RED,
+    total: { value: totalHutang, color: RED },
+    emptyText: "Tidak ada hutang",
+    head: ["No. Pembelian", "Tanggal", "Supplier", "Jatuh Tempo", "Total", "Dibayar", "Sisa Hutang"],
+    widths: [38, 28, 52, 30, 38, 34, 49],
+    rightCols: [4, 5, 6],
+    rows: hutangRows,
+    emphasize: (i) => (i === hutangRows.length - 1 ? { color: BLACK, bold: true } : null),
+  });
+
+  // ------------------------------------------------------------------
+  // 14. Piutang (tagihan — informasi posisi) — No. Pesanan | Tanggal |
+  //     Pelanggan | Total | Dibayar | Sisa Piutang + TOTAL
+  // ------------------------------------------------------------------
+  const piutangRows: CellInput[][] = piutang.map((r) => [
+    r.noPesanan,
+    fmtWib(r.tanggal, "dd MMM yyyy"),
+    r.pelanggan || "-",
+    rp(r.total),
+    rp(r.totalDibayar),
+    rp(r.sisaPiutang),
+  ]);
+  if (piutangRows.length > 0) {
+    piutangRows.push([
+      { content: "TOTAL", colSpan: 5, styles: { halign: "left" } },
+      rp(totalPiutang),
+    ]);
+  }
+  addSection({
+    title: "Piutang (tagihan — informasi posisi)",
+    titleColor: GREEN,
+    total: { value: totalPiutang, color: GREEN },
+    emptyText: "Tidak ada piutang",
+    head: ["No. Pesanan", "Tanggal", "Pelanggan", "Total", "Dibayar", "Sisa Piutang"],
+    widths: [42, 30, 62, 42, 38, 45],
+    rightCols: [3, 4, 5],
+    rows: piutangRows,
+    emphasize: (i) => (i === piutangRows.length - 1 ? { color: BLACK, bold: true } : null),
   });
 
   // Nomor halaman di kaki setiap halaman

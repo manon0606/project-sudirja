@@ -15,6 +15,7 @@ import { parseCsv } from "./BulkUploadReference";
 import BulkUploadModal, { type BulkUploadFailure, type BulkUploadOutcome } from "./BulkUploadModal";
 import Modal from "./Modal";
 import DatePicker from "./DatePicker";
+import ProcurementPaymentModal, { type ProcurementPaymentResult } from "./ProcurementPaymentModal";
 import type { PembelianDTO, PembelianItemDTO } from "@/lib/pembelian-types";
 import type { SupplierDTO } from "@/lib/supplier-types";
 import type { KategoriDTO, MerkDTO, ProdukDTO, SatuanDTO } from "@/lib/product-types";
@@ -215,7 +216,7 @@ function NewProdukPanel({
 
   return (
     <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
-      <div className="flex items-start justify-between gap-3 mb-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
         <div>
           <p className="text-xs mb-1" style={{ color: '#27b446', letterSpacing: '0.08em' }}>PRODUK BARU</p>
           <p className="text-sm" style={{ color: '#000000' }}>Buat produk + satuannya, langsung jadi item pembelian</p>
@@ -223,7 +224,7 @@ function NewProdukPanel({
         <p className="text-xs text-right" style={{ color: '#1a0408', opacity: 0.6 }}>Tersimpan juga di master produk</p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <label>
           <span className="block mb-1 text-xs" style={{ color: '#1a0408', opacity: 0.6 }}>SKU *</span>
           <input value={sku} onChange={(e) => setSku(e.target.value)} placeholder="mis. MIE-002"
@@ -268,7 +269,7 @@ function NewProdukPanel({
         </label>
       </div>
 
-      <div className="mt-4 mb-2 flex items-center justify-between gap-3">
+      <div className="mt-4 mb-2 flex flex-wrap items-center justify-between gap-3">
         <span className="text-xs" style={{ color: '#000000' }}>Satuan, kode item, harga jual &amp; stok awal *</span>
         <span className="text-xs" style={{ color: '#1a0408', opacity: 0.6 }}>Kode item dipakai sebagai barcode — harus unik</span>
       </div>
@@ -285,7 +286,7 @@ function NewProdukPanel({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               <select value={row.satuanKode} onChange={(e) => updateRow(idx, { satuanKode: e.target.value })}
                 aria-label={`Satuan baris ${idx + 1}`}
                 className="w-full px-3 py-2 rounded-lg border border-gray-300 bg-white focus:outline-none focus:ring-2 cursor-pointer" style={inputStyle}>
@@ -331,7 +332,7 @@ function NewProdukPanel({
 
       {/* Bahan Kebutuhan Repack saat membuat produk baru (desain V3.1) */}
       <div className="mt-3 p-3 rounded-lg border border-gray-200 bg-white">
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
           <span className="text-xs" style={{ color: '#000000' }}>Bahan Kebutuhan Repack</span>
           <button type="button" onClick={() => setBahan((prev) => [...prev, emptyBahan()])}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-white text-xs transition-opacity hover:opacity-90"
@@ -346,7 +347,7 @@ function NewProdukPanel({
         ) : (
           <div className="space-y-2">
             {bahan.map((b, bi) => (
-              <div key={bi} className="flex items-center gap-2">
+              <div key={bi} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                 <input type="text" value={b.namaBarang} placeholder="Nama Barang"
                   aria-label={`Nama bahan repack baris ${bi + 1}`}
                   onChange={(e) => setBahan((prev) => prev.map((x, j) => (j === bi ? { ...x, namaBarang: e.target.value } : x)))}
@@ -380,7 +381,7 @@ function NewProdukPanel({
         </div>
       )}
 
-      <div className="mt-3 flex justify-end gap-3">
+      <div className="mt-3 flex flex-wrap justify-end gap-3">
         <button type="button" onClick={onBatal} disabled={busy}
           className="px-4 py-2 rounded-lg border text-sm transition-colors hover:bg-red-50 disabled:opacity-50"
           style={{ borderColor: '#e40b18', color: '#e40b18' }}>Batal</button>
@@ -442,6 +443,7 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState<{ tone: "success" | "warning"; text: string } | null>(null);
   const [showNewProduk, setShowNewProduk] = useState(false);
+  const [showPayment, setShowPayment] = useState(false);
   const [satuanList, setSatuanList] = useState<SatuanDTO[]>([]);
   const [merkList, setMerkList] = useState<MerkDTO[]>([]);
   const [kategoriList, setKategoriList] = useState<KategoriDTO[]>([]);
@@ -559,25 +561,38 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
       (i === itemIdx ? { ...it, bahan: it.bahan.filter((_, j) => j !== bIdx) } : it)));
   };
 
-  const submit = async () => {
+  // Grand total yang dibayar di modal pembayaran (rumus = Ringkasan Total).
+  const grandTotal = useMemo(() => {
+    const subtotalItems = round2(items.reduce((sum, it) => sum + Math.round(it.hargaBeli * it.qty * (1 - it.diskon / 100) * 100) / 100, 0));
+    const totalBahan = round2(items.reduce((sum, it) => sum + it.bahan.reduce((s, b) => s + (b.biaya || 0), 0), 0));
+    return round2(subtotalItems + totalBahan + round2((round2(subtotalItems + totalBahan) * (Number(ppn) || 0)) / 100));
+  }, [items, ppn]);
+
+  // Tombol "Lanjut ke Pembayaran": validasi form dulu, baru buka modal pembayaran.
+  const bukaPembayaran = (): boolean => {
     setError("");
-    if (!supplierId) { setError("Pilih supplier terlebih dahulu."); return; }
+    if (!supplierId) { setError("Pilih supplier terlebih dahulu."); return false; }
     // Baris dengan qty 0 = belum dipilih dan dilewati.
     const dibeli = items.filter((it) => it.qty > 0);
-    if (!dibeli.length) { setError("Minimal 1 produk harus ditambahkan."); return; }
+    if (!dibeli.length) { setError("Minimal 1 produk harus ditambahkan."); return false; }
     for (const it of dibeli) {
-      if (!it.produkSatuanId) { setError(`Pilih satuan produk untuk ${it.nama}.`); return; }
-      if (it.hargaBeli < 0 || !Number.isFinite(it.hargaBeli)) { setError(`Harga beli ${it.nama} tidak valid.`); return; }
+      if (!it.produkSatuanId) { setError(`Pilih satuan produk untuk ${it.nama}.`); return false; }
+      if (it.hargaBeli < 0 || !Number.isFinite(it.hargaBeli)) { setError(`Harga beli ${it.nama} tidak valid.`); return false; }
       // Anti-rugi (desain V3.1): harga jual harus lebih tinggi dari harga beli.
       // Hanya baris yang dibeli (qty > 0) yang divalidasi — baris satuan yang tidak
       // dibeli (qty 0) tidak ikut pembelian dan boleh bernilai 0.
-      if (!(it.hargaJual > it.hargaBeli)) { setError(`Harga Jual untuk ${it.nama} harus lebih tinggi dari Harga Beli.`); return; }
+      if (!(it.hargaJual > it.hargaBeli)) { setError(`Harga Jual untuk ${it.nama} harus lebih tinggi dari Harga Beli.`); return false; }
       // Bahan repack: nama wajib, biaya tidak negatif (menambah biaya pembelian).
       for (const b of it.bahan) {
-        if (!b.namaBarang.trim()) { setError(`Bahan repack ${it.nama}: nama barang wajib diisi.`); return; }
-        if (!Number.isFinite(b.biaya) || b.biaya < 0) { setError(`Bahan repack ${it.nama}: biaya tidak boleh negatif.`); return; }
+        if (!b.namaBarang.trim()) { setError(`Bahan repack ${it.nama}: nama barang wajib diisi.`); return false; }
+        if (!Number.isFinite(b.biaya) || b.biaya < 0) { setError(`Bahan repack ${it.nama}: biaya tidak boleh negatif.`); return false; }
       }
     }
+    return true;
+  };
+
+  // Konfirmasi dari ProcurementPaymentModal → simpan pembelian dgn metode bayar.
+  const submit = async (payment: ProcurementPaymentResult) => {
     setBusy(true);
     try {
       await createPembelian({
@@ -585,7 +600,9 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
         supplierId: Number(supplierId),
         ppn: Number(ppn) || 0,
         catatan: catatan || null,
-        items: dibeli.map((it) => {
+        metodeBayar: payment.method,
+        periodeKredit: payment.method === "Kredit" ? payment.kreditPeriod ?? null : null,
+        items: items.filter((it) => it.qty > 0).map((it) => {
           const bahan = it.bahan
             .filter((b) => b.namaBarang.trim())
             .map((b) => ({ namaBarang: b.namaBarang.trim(), biaya: Number(b.biaya) || 0 }));
@@ -605,6 +622,7 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
   };
 
   return (
+    <>
     <Modal onClose={onClose} className="bg-white rounded-2xl w-full max-w-6xl mx-4 max-h-[95vh] overflow-hidden shadow-2xl flex flex-col">
         <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
           <h2 style={{ color: '#000000' }}>Buat Pembelian Baru</h2>
@@ -631,7 +649,7 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
             <div className={`grid grid-cols-1 gap-5 ${items.length > 0 ? "lg:grid-cols-3" : ""}`}>
             <div className={`space-y-5 ${items.length > 0 ? "lg:col-span-2" : ""}`}>
             {/* Info dasar (3 kolom ala desain V3.1: Nomor | Tanggal | Supplier) */}
-            <div className="grid grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               <label>
                 <span className="block mb-1 text-sm" style={{ color: '#000000' }}>
                   Nomor Pembelian <span style={{ color: '#e40b18' }}>*</span>
@@ -677,7 +695,7 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
 
             {/* Cari produk (master) + quick-create produk baru */}
             <div>
-              <div className="flex items-center justify-between gap-3 mb-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
                 <label className="block" style={{ color: '#000000' }}>Tambah Produk</label>
                 <button type="button" onClick={toggleNewProduk}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border-2 text-sm transition-colors hover:bg-green-50"
@@ -795,7 +813,8 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
                 </div>
               ) : (
                 <div className="border border-gray-200 rounded-lg overflow-hidden max-h-[700px] overflow-y-auto">
-                  <table className="w-full">
+                  <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] lg:min-w-0">
                     <thead style={{ backgroundColor: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
                       <tr>
                         <th className="px-4 py-3 text-left" style={{ color: '#000000' }}>Produk</th>
@@ -904,7 +923,7 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
                                     ) : (
                                       <div className="space-y-2">
                                         {it.bahan.map((b, bi) => (
-                                          <div key={bi} className="flex items-center gap-2">
+                                          <div key={bi} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                                             <input type="text" value={b.namaBarang} placeholder="Nama Barang"
                                               onChange={(e) => updateBahan(idx, bi, { namaBarang: e.target.value })}
                                               className="flex-1 px-3 py-1.5 rounded-lg border border-gray-300 focus:outline-none focus:ring-2" style={inputStyle} />
@@ -935,21 +954,31 @@ function CreatePembelianModal({ onClose, onCreated, suppliers }: {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button onClick={onClose} className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50" style={{ borderColor: '#e40b18', color: '#e40b18' }}>Batal</button>
-          <button onClick={() => void submit()} disabled={busy}
+          <button onClick={() => { if (bukaPembayaran()) setShowPayment(true); }} disabled={busy}
             className="flex-1 py-3 rounded-lg text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             style={{ backgroundColor: '#27b446' }}>
-            {busy ? "Menyimpan..." : "Simpan Pembelian"}
+            {busy ? "Menyimpan..." : "Lanjut ke Pembayaran"}
           </button>
         </div>
     </Modal>
+    {showPayment && (
+      <ProcurementPaymentModal
+        total={grandTotal}
+        payeeLabel={suppliers.find((s) => s.id === Number(supplierId))?.nama ?? "supplier"}
+        onClose={() => setShowPayment(false)}
+        onConfirm={(result) => { setShowPayment(false); void submit(result); }}
+      />
+    )}
+    </>
   );
 }
 
@@ -981,7 +1010,7 @@ function DetailModal({ data, onClose, onDelete }: { data: PembelianDTO; onClose:
           </button>
         </div>
         <div className="overflow-y-auto px-6 py-4 flex-1">
-          <div className="grid grid-cols-2 gap-4 mb-5">
+          <div className="grid grid-cols-1 gap-4 mb-5 sm:grid-cols-2">
             <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
               <p className="text-sm mb-1 flex items-center gap-2" style={{ color: '#1a0408', opacity: 0.6 }}>
                 <Building2 className="w-4 h-4" /> Supplier
@@ -1000,7 +1029,8 @@ function DetailModal({ data, onClose, onDelete }: { data: PembelianDTO; onClose:
           {/* Daftar Produk (judul kartu ala desain V3.1) */}
           <h3 className="mb-3" style={{ color: '#000000' }}>Daftar Produk</h3>
           <div className="rounded-lg border border-gray-200 overflow-hidden mb-5">
-            <table className="w-full">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[900px] lg:min-w-0">
               <thead style={{ backgroundColor: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
                 <tr>
                   <th className="px-4 py-2 text-left text-xs" style={{ color: '#000000' }}>SKU</th>
@@ -1093,6 +1123,7 @@ function DetailModal({ data, onClose, onDelete }: { data: PembelianDTO; onClose:
                 })}
               </tbody>
             </table>
+            </div>
           </div>
 
           <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
@@ -1117,6 +1148,29 @@ function DetailModal({ data, onClose, onDelete }: { data: PembelianDTO; onClose:
               <span className="text-lg" style={{ color: '#000000' }}>Grand Total</span>
               <span className="text-xl" style={{ color: '#27b446' }}>{formatRp(data.grandTotal)}</span>
             </div>
+            {/* Metode bayar + jadwal hutang (fitur Hutang) */}
+            <div className="pt-2 border-t border-gray-200 space-y-1">
+              <div className="flex justify-between text-sm">
+                <span style={{ color: '#1a0408', opacity: 0.7 }}>Metode Bayar</span>
+                <span style={{ color: data.metodeBayar === 'Kredit' ? '#e40b18' : '#1a0408', fontWeight: 500 }}>{data.metodeBayar}</span>
+              </div>
+              {data.metodeBayar === 'Kredit' && (
+                <>
+                  <div className="flex justify-between text-sm">
+                    <span style={{ color: '#1a0408', opacity: 0.7 }}>Periode Kredit</span>
+                    <span style={{ color: '#1a0408' }}>{data.periodeKredit ?? '-'}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span style={{ color: '#1a0408', opacity: 0.7 }}>Jatuh Tempo</span>
+                    <span style={{ color: '#1a0408' }}>{data.jatuhTempo ? fmtWib(data.jatuhTempo, 'dd MMM yyyy') : '-'}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span style={{ color: '#1a0408', opacity: 0.7 }}>Sisa Hutang</span>
+                    <span style={{ color: data.sisaHutang > 0 ? '#e40b18' : '#27b446', fontWeight: 600 }}>{formatRp(data.sisaHutang)}</span>
+                  </div>
+                </>
+              )}
+            </div>
             <div className="pt-2 border-t border-gray-200 flex justify-between items-center">
               <div>
                 <p style={{ color: '#000000' }}>Total Laba (Estimasi)</p>
@@ -1129,7 +1183,7 @@ function DetailModal({ data, onClose, onDelete }: { data: PembelianDTO; onClose:
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-between gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">
           <button onClick={() => onDelete(data.id)}
             className="px-4 py-2 rounded-lg text-white transition-opacity hover:opacity-90"
             style={{ backgroundColor: '#e40b18' }}>
@@ -1345,20 +1399,20 @@ export default function Pembelian() {
   const rangeEnd = Math.min(pagination.page * pagination.pageSize, pagination.total);
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="pembelian" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 py-6 md:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Pembelian</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
                 Kelola data pembelian dan restock produk
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button onClick={() => void exportData()}
                 className="flex items-center gap-2 px-6 py-3 rounded-lg border-2 transition-colors"
                 style={{ borderColor: '#27b446', color: '#27b446', backgroundColor: 'white' }}
@@ -1384,7 +1438,7 @@ export default function Pembelian() {
         </div>
 
         {/* Filter */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 py-4 md:px-8">
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex-1 min-w-[250px]">
               <div className="relative">
@@ -1407,7 +1461,7 @@ export default function Pembelian() {
             )}
           </div>
           {showDateFilter && (
-            <div className="mt-4 flex items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+            <div className="mt-4 flex flex-wrap items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
               <div className="flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Dari Tanggal</label>
                 <DatePicker value={dateFrom} max={dateTo || undefined} onChange={(v) => { setDateFrom(v); if (dateTo && v && v > dateTo) setDateTo(""); setPagination((p) => ({ ...p, page: 1 })); }}
@@ -1433,7 +1487,7 @@ export default function Pembelian() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 py-6 md:px-8">
           {error && (
             <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
@@ -1445,7 +1499,7 @@ export default function Pembelian() {
             ) : items.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[720px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-left">
@@ -1500,7 +1554,7 @@ export default function Pembelian() {
                   </table>
                 </div>
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">

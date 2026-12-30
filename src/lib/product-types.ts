@@ -25,6 +25,7 @@ export type ProductErrorCode =
   | "VALIDATION_ERROR"
   | "NOT_FOUND"
   | "DUPLICATE_NAME"
+  | "KODE_BENTROK"
   | "SKU_TAKEN"
   | "KODE_ITEM_TAKEN"
   | "IN_USE"

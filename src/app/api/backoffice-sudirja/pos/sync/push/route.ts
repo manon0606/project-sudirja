@@ -6,7 +6,7 @@ import type { SyncPushInput } from "@/lib/sync-types";
 /**
  * POST /pos/sync/push — kirim batch transaksi + persetujuan dari satu perangkat.
  *
- * Body: { deviceId?, pesanan?, retur?, kreditPembayaran?, approval? }
+ * Body: { deviceId?, pesanan?, retur?, kreditPembayaran?, shift?, approval? }
  *
  * Tiap item diproses independen dan hasilnya dilaporkan per item
  * (`ok` / `failed` + `duplicate`), jadi satu baris bermasalah tidak
@@ -28,10 +28,11 @@ export async function POST(request: NextRequest) {
     (b.pesanan?.length ?? 0) +
     (b.retur?.length ?? 0) +
     (b.kreditPembayaran?.length ?? 0) +
+    (b.shift?.length ?? 0) +
     (b.approval?.length ?? 0);
   if (total === 0) {
     return fail(422, "VALIDATION_ERROR", "Tidak ada isi batch yang bisa dikirim.", {
-      isi: "pesanan / retur / kreditPembayaran / approval",
+      isi: "pesanan / retur / kreditPembayaran / shift / approval",
     });
   }
 

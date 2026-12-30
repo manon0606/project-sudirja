@@ -7,8 +7,8 @@ import { useUser } from "./useUser";
 type SidebarPage =
   | "dashboard" | "pesanan" | "daftar-pesanan" | "pesanan-kredit" | "pengembalian"
   | "produk" | "daftar-produk" | "kelola-satuan" | "kelola-merk" | "kelola-kategori"
-  | "stok" | "promo" | "user" | "pembelian" | "konsinyasi" | "laporan"
-  | "pelanggan" | "supplier" | "commerce" | "pemetaan" | "settings";
+  | "stok" | "promo" | "user" | "pembelian" | "hutang" | "konsinyasi" | "pengiriman" | "laporan"
+  | "modal-awal" | "pelanggan" | "supplier" | "commerce" | "pemetaan" | "tarik-tunai" | "pengeluaran" | "settings";
 
 type MenuItem = {
   id: SidebarPage;
@@ -17,7 +17,7 @@ type MenuItem = {
   path?: string;
   children?: { id: SidebarPage; label: string; icon: IconName; path: string }[];
 };
-type IconName = "dashboard" | "shopping-cart" | "package" | "warehouse" | "tag" | "users" | "bag" | "handshake" | "file" | "users-round" | "store" | "truck" | "map" | "settings" | "user-circle" | "logout" | "chevron-down" | "chevron-left" | "chevron-right" | "credit-card" | "rotate" | "award";
+type IconName = "dashboard" | "shopping-cart" | "package" | "warehouse" | "tag" | "users" | "bag" | "handshake" | "file" | "users-round" | "store" | "truck" | "map" | "settings" | "user-circle" | "logout" | "chevron-down" | "chevron-left" | "chevron-right" | "credit-card" | "rotate" | "award" | "banknote" | "wallet-cards" | "menu" | "x" | "landmark";
 
 const BASE = "/backoffice-sudirja";
 
@@ -29,12 +29,17 @@ const menu: MenuItem[] = [
   { id: "promo", label: "Promo", icon: "tag", path: `${BASE}/promo` },
   { id: "user", label: "User", icon: "users", path: `${BASE}/user` },
   { id: "pembelian", label: "Pembelian", icon: "bag", path: `${BASE}/pembelian` },
+  { id: "hutang", label: "Hutang", icon: "credit-card", path: `${BASE}/hutang` },
   { id: "konsinyasi", label: "Konsinyasi", icon: "handshake", path: `${BASE}/konsinyasi` },
+  { id: "pengiriman", label: "Pengiriman", icon: "truck", path: `${BASE}/pengiriman` },
   { id: "laporan", label: "Laporan", icon: "file", path: `${BASE}/laporan` },
+  { id: "modal-awal", label: "Modal Awal", icon: "landmark", path: `${BASE}/modal-awal` },
   { id: "pelanggan", label: "Pelanggan", icon: "users-round", path: `${BASE}/pelanggan` },
   { id: "supplier", label: "Supplier", icon: "truck", path: `${BASE}/supplier` },
   { id: "commerce", label: "Commerce", icon: "store", path: `${BASE}/commerce` },
   { id: "pemetaan", label: "Pemetaan & Ongkir", icon: "map", path: `${BASE}/pemetaan` },
+  { id: "tarik-tunai", label: "Tarik Tunai", icon: "banknote", path: `${BASE}/tarik-tunai` },
+  { id: "pengeluaran", label: "Pengeluaran", icon: "wallet-cards", path: `${BASE}/pengeluaran` },
   { id: "settings", label: "Settings", icon: "settings", path: `${BASE}/settings` },
 ];
 
@@ -72,6 +77,11 @@ function Icon({ name, className = "h-5 w-5" }: { name: IconName; className?: str
     "credit-card": <><rect {...common} x="3" y="5" width="18" height="14" rx="2" /><path {...common} d="M3 10h18M7 15h3" /></>,
     rotate: <><path {...common} d="M3 12a9 9 0 1 0 3-6.7M3 4v6h6" /><path {...common} d="M12 8v4l3 2" /></>,
     award: <><circle {...common} cx="12" cy="8" r="4" /><path {...common} d="M9 12v9l3-2 3 2v-9" /></>,
+    banknote: <><rect {...common} x="2" y="6" width="20" height="12" rx="2" /><circle {...common} cx="12" cy="12" r="2" /><path {...common} d="M6 12h.01M18 12h.01" /></>,
+    "wallet-cards": <><rect {...common} x="3" y="3" width="18" height="18" rx="2" /><path {...common} d="M3 7h18M3 11h3.75a2 2 0 0 1 1.6.8l.45.6a4 4 0 0 0 6.4 0l.45-.6a2 2 0 0 1 1.6-.8H21" /></>,
+    menu: <><path {...common} d="M4 5h16M4 12h16M4 19h16" /></>,
+    x: <><path {...common} d="M18 6 6 18M6 6l12 12" /></>,
+    landmark: <><path {...common} d="M3 22h18M6 18v-7M10 18v-7M14 18v-7M18 18v-7" /><path {...common} d="m3 9 9-7 9 7H3Z" /></>,
     "chevron-down": <path {...common} d="m6 9 6 6 6-6" />,
     "chevron-left": <path {...common} d="m15 18-6-6 6-6" />,
     "chevron-right": <path {...common} d="m9 18 6-6-6-6" />,
@@ -83,6 +93,8 @@ export default function AdminSidebar({ activePage = "dashboard" }: { activePage?
   const router = useRouter();
   const currentUser = useUser();
   const [collapsed, setCollapsed] = useState(false);
+  /** Drawer mobile (<md). Mode collapsed hanya milik desktop — drawer selalu expanded. */
+  const [mobileOpen, setMobileOpen] = useState(false);
   const [active, setActive] = useState<SidebarPage>(activePage);
   const [expanded, setExpanded] = useState<string[]>(["pesanan", "produk"]);
 
@@ -131,18 +143,33 @@ export default function AdminSidebar({ activePage = "dashboard" }: { activePage?
     }
     setActive(item.id);
     if (item.path) router.push(item.path);
+    setMobileOpen(false);
   }
 
   function selectChild(child: { id: SidebarPage; label: string; icon: IconName; path: string }) {
     setActive(child.id);
     router.push(child.path);
+    setMobileOpen(false);
   }
 
-  return <aside className={`${collapsed ? "w-20" : "w-64"} flex h-screen shrink-0 flex-col overflow-hidden border-r border-[#e5e2e3] bg-white transition-[width] duration-200`}>
+  return <>
+    {/* Topbar mobile: pengganti sidebar yang menumpuk jadi drawer. */}
+    <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#e5e2e3] bg-white px-4 md:hidden">
+      <div className="flex items-center gap-3">
+        <LogoMark />
+        <span className="text-lg font-semibold text-[#000]">Sudirja</span>
+      </div>
+      <button type="button" aria-label="Buka menu" onClick={() => { setCollapsed(false); setMobileOpen(true); }} className="rounded-lg p-2 text-[#1a0408]/65 hover:bg-[#f3f4f6]">
+        <Icon name="menu" />
+      </button>
+    </header>
+    {mobileOpen && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
+    <aside className={`${mobileOpen ? "translate-x-0" : "-translate-x-full"} fixed inset-y-0 left-0 z-50 flex h-screen w-64 shrink-0 flex-col overflow-hidden border-r border-[#e5e2e3] bg-white transition-[width,transform] duration-200 md:static md:z-auto md:translate-x-0 ${collapsed ? "md:w-20" : "md:w-64"}`}>
     <div className="flex h-[72px] shrink-0 items-center justify-between border-b border-[#e5e2e3] px-4">
       {!collapsed && <div className="flex items-center gap-3"><LogoMark /><span className="text-lg font-semibold text-[#000]">Sudirja</span></div>}
       {collapsed && <LogoMark />}
-      <button type="button" aria-label={collapsed ? "Buka sidebar" : "Tutup sidebar"} onClick={() => setCollapsed(!collapsed)} className="rounded-lg p-2 text-[#1a0408]/65 hover:bg-[#f3f4f6]"><Icon name={collapsed ? "chevron-right" : "chevron-left"} /></button>
+      <button type="button" aria-label={collapsed ? "Buka sidebar" : "Tutup sidebar"} onClick={() => setCollapsed(!collapsed)} className="hidden rounded-lg p-2 text-[#1a0408]/65 hover:bg-[#f3f4f6] md:block"><Icon name={collapsed ? "chevron-right" : "chevron-left"} /></button>
+      <button type="button" aria-label="Tutup menu" onClick={() => setMobileOpen(false)} className="rounded-lg p-2 text-[#1a0408]/65 hover:bg-[#f3f4f6] md:hidden"><Icon name="x" /></button>
     </div>
     <nav className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 py-4">
       {visibleMenu.map((item) => <div key={item.id}>
@@ -157,7 +184,7 @@ export default function AdminSidebar({ activePage = "dashboard" }: { activePage?
       <button type="button" onClick={() => { if (currentUser.isSuperadmin || (currentUser.permissions ?? []).includes("user")) router.push(`${BASE}/user`); }} className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[#1a0408]/70 hover:bg-[#f3f4f6] ${collapsed ? "justify-center" : ""}`}><Icon name="user-circle" /><span className={collapsed ? "sr-only" : "text-left"}><span className="block text-sm text-black">{currentUser.fullName || "Administrator"}</span><span className="block text-xs text-[#1a0408]/60">{currentUser.roleLabel || currentUser.role || "admin"}</span></span></button>
       <button type="button" onClick={logout} className={`mt-2 flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[#e40b18]/90 hover:bg-[#fff1f1] ${collapsed ? "justify-center" : ""}`}><Icon name="logout" />{!collapsed && <span className="text-sm">Keluar</span>}</button>
     </div>
-  </aside>;
+  </aside></>;
 }
 
 function LogoMark() {

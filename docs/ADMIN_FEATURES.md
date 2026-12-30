@@ -20,12 +20,17 @@ login admin (session cookie) — kecuali POS via API key pada endpoint pesanan.
 | Promo | `/promo` | Voucher/diskon (aktif dipakai pesanan) | Real |
 | User | `/user` | Akun+profil user, **Role & Akses** (ACL), **Komisi** | Real |
 | Pembelian | `/pembelian` | Pembelian dari supplier (tambah stok) | Real |
+| Hutang | `/hutang` | Hutang usaha dari pembelian Kredit + pembayaran/angsuran | Real |
 | Konsinyasi | `/konsinyasi` | Titipan barang supplier (tambah stok) | Real |
-| Laporan | `/laporan` | Laporan keuangan real-time (pemasukan/pengeluaran/laba) | Real |
+| Pengiriman | `/pengiriman` | Pengiriman pesanan commerce (kurir, status, aktivitas) | Real |
+| Laporan | `/laporan` | Laporan keuangan real-time (pemasukan/pengeluaran/laba + posisi aset) | Real |
+| Modal Awal | `/modal-awal` | Catatan setoran modal toko (create/read/delete) | Real |
 | Pelanggan | `/pelanggan` | Master pelanggan (dipakai pesanan commerce) | Real |
 | Supplier | `/supplier` | Master supplier (dipakai pembelian & konsinyasi) | Real |
 | Commerce | `/commerce` | Pesanan online + proses kurir | Real |
 | Pemetaan & Ongkir | `/pemetaan` | Ongkir per kecamatan | Real |
+| Tarik Tunai | `/tarik-tunai` | Catatan penarikan kas + rincian nominal (create/read/export) | Real |
+| Pengeluaran | `/pengeluaran` | Pengeluaran pribadi toko / prive (create/read) | Real |
 | Settings | `/settings` | API key aplikasi POS (hanya superadmin) | Real |
 
 > Semua data berasal dari database (`web_sudirja`) — tidak ada lagi mock/dummy.
@@ -55,7 +60,12 @@ Settings (generate/export).
 - **Konsinyasi**: create +stok; jual (pesanan) −stok & update `qty_terjual`;
   retur pesanan → +stok kembali & `qty_terjual` dibatalkan;
   selesai/hapus → sisa dikembalikan −stok.
-- **Pembelian**: create +stok; hapus → stok dikembalikan.
+- **Pembelian**: create +stok; hapus → stok dikembalikan. **Metode bayar** (Tunai/Kredit + periode) dipilih lewat modal "Lanjut ke Pembayaran"; pembelian **Kredit** otomatis menjadi baris **Hutang** (jatuh tempo = tanggal + 1/3/6/12 bulan) dan dapat dibayar bertahap lewat "Catat Pembayaran" (tabel `pembelian_bayar`); pembelian Tunai selalu lunas.
+- **Pengiriman**: otomatis 1 baris per pesanan commerce (dibuat idempoten saat daftar diakses); data penerima/alamat dari pelanggan, ongkir dari Pemetaan sesuai kecamatan. Status mengikuti `pesanan.status_pengiriman` (Siap Dikirim → Dalam Perjalanan → Terkirim); aksi kirim/selesai/alih-kurir mencatat event di `pengiriman_event`; selesai mengubah status pembayaran "Tagih di Tempat" → "Lunas".
+- **Tarik Tunai**: catatan penarikan kas (multi-rincian, sumber kas, kategori) — entitas mandiri; **tidak** memengaruhi kas shift maupun Laporan. Create + read + export CSV saja.
+- **Pengeluaran**: pengeluaran pribadi toko (prive), create + read saja; **otomatis masuk hitungan Laporan** (segmen "Pengeluaran" + komponen `totalPengeluaran`/laba bersih).
+- **Modal Awal**: entri setoran modal (boleh lebih dari satu) → jadi komponen "Modal Awal" pada **Posisi Aset** di Laporan. Create + read + delete (tanpa edit).
+- **Posisi Aset di Laporan** (desain permintaan pemilik): `Aset = Modal Awal + Pemasukan kumulatif − Pengeluaran kumulatif` (s.d. akhir periode). **Hutang supplier** (pembelian kredit/tempo belum lunas) & **Piutang pelanggan** (pesanan kredit belum lunas) tampil sebagai **informasi posisi** dan **tidak dihitung ulang** pada Aset — pembelian tempo sudah termasuk pos Pembelian dan penjualan kredit sudah termasuk Pemasukan (anti double counting; keterangan ini tampil di UI & PDF).
 - **Promo** aktif valid → dipakai `POST /pesanan` (diskon), kuota berkurang.
 - **Cash in/out** opsional per pesanan (dari POS) → bahan **laporan keuangan**.
 - **Komisi** per role (kasir/kurir/dll) otomatis tercatat saat pesanan dibuat

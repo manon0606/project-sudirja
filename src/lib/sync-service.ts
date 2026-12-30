@@ -17,15 +17,16 @@ import {
   type SyncPushPesanan,
   type SyncPushResponse,
   type SyncPushRetur,
+  type SyncPushShift,
   type SyncStokDTO,
 } from "@/lib/sync-types";
 import {
   addKreditPembayaranTx,
   createPesananTx,
   createReturTx,
-  getPesananByNo,
 } from "@/lib/pesanan-service";
 import { catatApproval } from "@/lib/pos-service";
+import { bukaShift, tutupShift, catatKas } from "@/lib/shift-service";
 
 /** Batas baris per entitas per pull — cegah satu respons membengkak tanpa batas. */
 const DEFAULT_LIMIT = 2000;
@@ -161,26 +162,37 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
   const hasilPesanan: SyncPushItemResult[] = [];
   const hasilRetur: SyncPushItemResult[] = [];
   const hasilKredit: SyncPushItemResult[] = [];
+  const hasilShift: SyncPushItemResult[] = [];
   const hasilApproval: SyncPushItemResult[] = [];
 
   for (const p of (input.pesanan ?? []) as SyncPushPesanan[]) {
+    // `key` SELALU nomor pesanan dari perangkat — dipakai POS untuk mencocokkan
+    // hasil dengan antrean lokalnya (lihat sync.rs: `hasil["key"]`).
     const key = (p.noPesanan ?? "").trim();
-    if (!key) {
+    const localId = typeof p.localId === "string" ? p.localId.trim() : "";
+    if (!key && !localId) {
       hasilPesanan.push({ key: "", status: "failed", duplicate: false, id: null, message: "noPesanan wajib diisi." });
       continue;
     }
     try {
-      const ada = await getPesananByNo(key);
-      if (ada) {
-        hasilPesanan.push({ key, status: "ok", duplicate: true, id: ada.id, message: null });
-        continue;
-      }
-      const dibuat = await createPesananTx(p, {
+      // Idempotensi ditangani createPesananTx: `localId` diperiksa lebih dulu
+      // (penjualan perangkat lain tidak pernah dianggap duplikat), baru fallback
+      // `noPesanan`. Bila nomor bentrok dengan transaksi perangkat LAIN, pesanan
+      // dibuat dengan nomor BARU dari generator server dan `noPesanan` hasil
+      // dikirim balik agar POS bisa menyelaraskan nomor lokalnya.
+      const hasil = await createPesananTx(p, {
         nama: (p.kasirNama ?? "").trim(),
         username: (p.kasirUsername ?? "").trim(),
       });
-      if (!dibuat) throw new Error("Transaksi gagal dicatat.");
-      hasilPesanan.push({ key, status: "ok", duplicate: false, id: idDari(dibuat), message: null });
+      if (!hasil) throw new Error("Transaksi gagal dicatat.");
+      hasilPesanan.push({
+        key,
+        status: "ok",
+        duplicate: hasil.duplicate,
+        id: hasil.pesanan.id,
+        message: null,
+        noPesanan: hasil.pesanan.noPesanan,
+      });
     } catch (e) {
       hasilPesanan.push(gagal(key, e));
     }
@@ -218,12 +230,90 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
     try {
       const dicatatOleh =
         String((k as { dicatatOleh?: unknown }).dicatatOleh ?? "").trim() || "pos";
+      // addKreditPembayaranTx sudah idempoten pada client_ref (tidak ada tulis
+      // ganda) — pengecekan di bawah hanya untuk melaporkan `duplicate` dengan jujur.
+      const { rows: dupRows } = await query<RowDataPacket[]>(
+        `SELECT id FROM kredit_pembayaran WHERE client_ref = ? LIMIT 1`,
+        [key],
+      );
+      const sudahAda = (dupRows as RowDataPacket[]).length > 0;
       const hasil = await addKreditPembayaranTx(induk, k, dicatatOleh);
       if (!hasil) throw new Error(`Pesanan ${induk} tidak ditemukan atau bukan kredit.`);
-      // addKreditPembayaranTx sudah idempoten pada client_ref — tidak ada tulis ganda.
-      hasilKredit.push({ key, status: "ok", duplicate: false, id: idDari(hasil), message: null });
+      hasilKredit.push({ key, status: "ok", duplicate: sudahAda, id: idDari(hasil), message: null });
     } catch (e) {
       hasilKredit.push(gagal(key, e));
+    }
+  }
+
+  for (const s2 of (input.shift ?? []) as SyncPushShift[]) {
+    const key = (s2.clientRef ?? "").trim();
+    const aksi = (s2.aksi ?? "").trim();
+    if (!key || !aksi) {
+      hasilShift.push({ key, status: "failed", duplicate: false, id: null, message: "aksi & clientRef wajib diisi." });
+      continue;
+    }
+    try {
+      if (aksi === "buka") {
+        const deviceId = (s2.deviceId ?? "").trim() || (input.deviceId ?? "").trim();
+        const cashierUsername = (s2.cashierUsername ?? "").trim();
+        const cashierNama = (s2.cashierNama ?? "").trim();
+        const openingBalance = Number(s2.openingBalance ?? NaN);
+        if (!deviceId) throw new Error("deviceId wajib diisi untuk buka shift.");
+        if (!cashierUsername || !cashierNama) throw new Error("cashierUsername & cashierNama wajib diisi.");
+        if (!Number.isFinite(openingBalance) || openingBalance < 0) throw new Error("openingBalance harus angka ≥ 0.");
+        const hasil = await bukaShift({
+          kode: typeof s2.kode === "string" && s2.kode.trim() ? s2.kode.trim() : null,
+          deviceId,
+          cashierUsername,
+          cashierNama,
+          openingBalance: String(openingBalance),
+          clientRef: key,
+          openedAt: typeof s2.openedAt === "string" && s2.openedAt.trim() ? s2.openedAt.trim() : null,
+        });
+        hasilShift.push({ key, status: "ok", duplicate: !hasil.created, id: hasil.shift.id, message: null });
+      } else if (aksi === "tutup") {
+        const kode = (s2.kode ?? "").trim();
+        const closingBalance = Number(s2.closingBalance ?? NaN);
+        if (!kode) throw new Error("kode shift wajib diisi untuk tutup shift.");
+        if (!Number.isFinite(closingBalance) || closingBalance < 0) throw new Error("closingBalance harus angka ≥ 0.");
+        // Sudah Tutup → tutupShift mengembalikan keadaan akhir tanpa hitung ulang.
+        const { rows: cek } = await query<RowDataPacket[]>(`SELECT status FROM shift WHERE kode = ? LIMIT 1`, [kode]);
+        const sudahTutup = (cek as RowDataPacket[])[0]?.status === "Tutup";
+        const hasil = await tutupShift({
+          kode,
+          closingBalance: String(closingBalance),
+          setoran: s2.setoran != null && String(s2.setoran).trim() !== "" ? String(s2.setoran) : null,
+          catatan: typeof s2.catatan === "string" && s2.catatan.trim() ? s2.catatan.trim() : null,
+          clientRef: key,
+          closedAt: typeof s2.closedAt === "string" && s2.closedAt.trim() ? s2.closedAt.trim() : null,
+        });
+        hasilShift.push({ key, status: "ok", duplicate: sudahTutup, id: hasil.id, message: null });
+      } else if (aksi === "kas") {
+        const kode = (s2.kode ?? "").trim();
+        const tipe = (s2.tipe ?? "").trim();
+        const jumlah = Number(s2.jumlah ?? NaN);
+        const dicatatOleh = (s2.dicatatOleh ?? "").trim() || (s2.cashierNama ?? "").trim() || "pos";
+        if (!kode) throw new Error("kode shift wajib diisi untuk catat kas.");
+        if (tipe !== "masuk" && tipe !== "keluar") throw new Error("tipe kas harus 'masuk' atau 'keluar'.");
+        if (!Number.isFinite(jumlah) || jumlah <= 0) throw new Error("jumlah kas harus angka lebih dari nol.");
+        // catatKas idempoten pada clientRef — pengecekan ini hanya untuk flag duplicate.
+        const { rows: cekKas } = await query<RowDataPacket[]>(`SELECT id FROM shift_kas WHERE client_ref = ? LIMIT 1`, [key]);
+        const sudahAda = (cekKas as RowDataPacket[]).length > 0;
+        const hasil = await catatKas({
+          kode,
+          tipe,
+          jumlah: String(jumlah),
+          catatan: typeof s2.catatan === "string" && s2.catatan.trim() ? s2.catatan.trim() : null,
+          dicatatOleh,
+          clientRef: key,
+          occurredAt: typeof s2.occurredAt === "string" && s2.occurredAt.trim() ? s2.occurredAt.trim() : null,
+        });
+        hasilShift.push({ key, status: "ok", duplicate: sudahAda, id: hasil.id, message: null });
+      } else {
+        hasilShift.push({ key, status: "failed", duplicate: false, id: null, message: "aksi shift harus 'buka', 'kas', atau 'tutup'." });
+      }
+    } catch (e) {
+      hasilShift.push(gagal(key, e));
     }
   }
 
@@ -255,6 +345,7 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
     pesanan: hasilPesanan,
     retur: hasilRetur,
     kreditPembayaran: hasilKredit,
+    shift: hasilShift,
     approval: hasilApproval,
   };
 }

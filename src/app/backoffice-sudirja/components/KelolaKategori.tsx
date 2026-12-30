@@ -191,13 +191,13 @@ const KelolaKategori: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="kelola-kategori" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Kelola Kategori</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -205,7 +205,7 @@ const KelolaKategori: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               {/* Export Data */}
               <button
                 onClick={() => void handleExport()}
@@ -271,7 +271,7 @@ const KelolaKategori: React.FC = () => {
         </div>
 
         {/* Filter Section */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
           <div className="relative max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
             <input
@@ -298,7 +298,7 @@ const KelolaKategori: React.FC = () => {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto p-8">
+        <div className="flex-1 overflow-auto p-4 md:p-8">
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
             {listError && (
               <div className="px-6 py-3" style={{ backgroundColor: '#fee2e2' }}>
@@ -312,7 +312,7 @@ const KelolaKategori: React.FC = () => {
             ) : kategoriList.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[640px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-left">
@@ -377,11 +377,11 @@ const KelolaKategori: React.FC = () => {
 
                 {/* Pagination */}
                 {pagination.totalPages > 1 && (
-                  <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                  <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                     <div style={{ color: '#1a0408', opacity: 0.7 }}>
                       Menampilkan {(pagination.page - 1) * pagination.pageSize + 1} - {Math.min(pagination.page * pagination.pageSize, pagination.total)} dari {pagination.total} kategori
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         onClick={() => setPagination(prev => ({ ...prev, page: Math.max(1, prev.page - 1) }))}
                         disabled={pagination.page === 1}
@@ -485,7 +485,7 @@ const KelolaKategori: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+            <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
               <button
                 onClick={() => setShowAddModal(false)}
                 className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
@@ -550,7 +550,7 @@ const KelolaKategori: React.FC = () => {
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+            <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
               <button
                 onClick={() => setShowEditModal(false)}
                 className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
@@ -586,7 +586,7 @@ const KelolaKategori: React.FC = () => {
               </p>
             </div>
 
-            <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+            <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
               <button
                 onClick={() => setShowDeleteModal(false)}
                 className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"

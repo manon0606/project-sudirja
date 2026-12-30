@@ -1,9 +1,10 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { bulkCreateOngkir } from "@/lib/ongkir-service";
 
 export async function POST(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["pemetaan","pelanggan"]);
+  if (tolak) return tolak;
   let body: unknown;
   try {
     body = await request.json();

@@ -185,22 +185,78 @@ async function referenceNameExists(
   return rows.length > 0;
 }
 
+// ---------------------------------------------------------------------------
+// Retry tabrakan kode (balapan generator) + error jujur
+// ---------------------------------------------------------------------------
+
+/** True bila error MySQL = tabrakan UNIQUE (ER_DUP_ENTRY). */
+export function isDuplikat(e: unknown): boolean {
+  return (e as { code?: string })?.code === "ER_DUP_ENTRY";
+}
+
+/**
+ * Nama kunci unik yang dilanggar, dari pesan MySQL
+ * ("Duplicate entry 'SAT-001' for key 'satuan.uq_satuan_kode'").
+ */
+export function kunciDuplikat(e: unknown): string {
+  const err = e as { sqlMessage?: string; message?: string };
+  const cocok = /for key '([^']+)'/i.exec(`${err?.sqlMessage ?? ""} ${err?.message ?? ""}`);
+  return cocok ? cocok[1] : "";
+}
+
+/** True bila error aman di-retry: deadlock (transaksi sudah rollback) atau
+ *  tabrakan UNIQUE pada KODE/nomor (bukan nama). */
+export function layakRetry(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  if (code === "ER_LOCK_DEADLOCK") return true;
+  return isDuplikat(e) && /kode|_no/i.test(kunciDuplikat(e));
+}
+
+/** Dilempar bila generator kode tetap bentrok setelah semua retry. */
+export class KodeBentrokError extends Error {
+  code = "KODE_BENTROK";
+  constructor() {
+    super("Kode bentrok, silakan coba lagi.");
+    this.name = "KodeBentrokError";
+  }
+}
+
+/** Ulangi aksi saat KODE bentrok/deadlock (bila nama duplikat → lempar apa adanya). */
+async function ulangSaatKodeBentrok<T>(aksi: () => Promise<T>, maksPercobaan = 5): Promise<T> {
+  for (let percobaan = 0; percobaan < maksPercobaan; percobaan++) {
+    try {
+      return await aksi();
+    } catch (e) {
+      if (!layakRetry(e)) throw e; // duplikat NAMA → biarkan (409 DUPLICATE_NAME)
+      if (percobaan < maksPercobaan - 1) {
+        await new Promise((r) => setTimeout(r, 25 + Math.floor(Math.random() * 75)));
+      }
+    }
+  }
+  throw new KodeBentrokError();
+}
+
 export async function createReference(
   table: ReferenceTable,
   prefix: string,
   input: { nama: string; jumlahUnit?: number },
 ): Promise<ReferenceRow> {
-  const kode = await generateKode(table, prefix);
   const jumlahUnit = table === "satuan" ? Math.trunc(input.jumlahUnit ?? 1) : null;
-  const result = await execute(
-    table === "satuan"
-      ? `INSERT INTO satuan (kode, nama, jumlah_unit) VALUES (?, ?, ?)`
-      : `INSERT INTO ${table} (kode, nama) VALUES (?, ?)`,
-    table === "satuan" ? [kode, input.nama, jumlahUnit] : [kode, input.nama],
-  );
-  const created = await getReferenceById(table, result.insertId);
-  if (!created) throw new Error(`${table} insert reported success but row not found`);
-  return created;
+  // Kode selalu auto-generated → ulangi bila bentrok (balapan antar request).
+  // Bila tetap gagal, lempar KodeBentrokError dengan pesan jujur; duplikat NAMA
+  // tetap diteruskan apa adanya (route memetakan 409 DUPLICATE_NAME).
+  return ulangSaatKodeBentrok(async () => {
+    const kode = await generateKode(table, prefix);
+    const result = await execute(
+      table === "satuan"
+        ? `INSERT INTO satuan (kode, nama, jumlah_unit) VALUES (?, ?, ?)`
+        : `INSERT INTO ${table} (kode, nama) VALUES (?, ?)`,
+      table === "satuan" ? [kode, input.nama, jumlahUnit] : [kode, input.nama],
+    );
+    const created = await getReferenceById(table, result.insertId);
+    if (!created) throw new Error(`${table} insert reported success but row not found`);
+    return created;
+  });
 }
 
 export async function getReferenceById(

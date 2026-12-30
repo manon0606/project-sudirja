@@ -205,15 +205,46 @@ export async function findPelangganMatch(input: { telepon?: string | null; nama?
   return result.rows[0] ? pelangganToDTO(result.rows[0]) : null;
 }
 
-async function generateKode(conn?: PoolConnection): Promise<string> {
-  if (conn) {
-    const [rows] = await conn.query<RowDataPacket[]>(`SELECT COUNT(*) total FROM pelanggan`);
-    const next = Number(rows[0]?.total ?? 0) + 1;
-    return `CUST-${String(next).padStart(3, "0")}`;
+/**
+ * True bila error MySQL aman di-retry pada transaksi yang sudah rollback:
+ * tabrakan UNIQUE (ER_DUP_ENTRY) maupun deadlock (ER_LOCK_DEADLOCK).
+ */
+function isDuplikat(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  return code === "ER_DUP_ENTRY" || code === "ER_LOCK_DEADLOCK";
+}
+
+/** Ulangi aksi saat tabrakan UNIQUE — kode baru digenerate tiap percobaan. */
+async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 5): Promise<T> {
+  let terakhir: unknown = null;
+  for (let percobaan = 0; percobaan < maksPercobaan; percobaan++) {
+    try {
+      return await aksi();
+    } catch (e) {
+      if (!isDuplikat(e)) throw e;
+      terakhir = e;
+      if (percobaan < maksPercobaan - 1) {
+        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 45)));
+      }
+    }
   }
-  const { rows } = await query<RowDataPacket[]>(`SELECT COUNT(*) total FROM pelanggan`);
-  const next = Number(rows[0]?.total ?? 0) + 1;
-  return `CUST-${String(next).padStart(3, "0")}`;
+  throw terakhir;
+}
+
+/**
+ * Kode pelanggan `CUST-NNN` — MAX(suffix)+1 (bukan COUNT, supaya penghapusan
+ * pelanggan tidak membuat nomor berikutnya bentrok).
+ */
+async function generateKode(conn?: PoolConnection): Promise<string> {
+  // SUBSTRING(kode, 6) → bagian "001" di belakang prefix "CUST-".
+  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(kode, 6) AS UNSIGNED)), 0) + 1 AS next FROM pelanggan WHERE kode LIKE 'CUST-%'`;
+  if (conn) {
+    // FOR UPDATE: current read + kunci rentang — penomoran paralel terserialisasi.
+    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`);
+    return `CUST-${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  }
+  const { rows } = await query<RowDataPacket[]>(sql);
+  return `CUST-${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
 }
 
 async function insertPelangganRow(conn: PoolConnection, kode: string, input: CreatePelangganInput): Promise<void> {
@@ -226,20 +257,33 @@ async function insertPelangganRow(conn: PoolConnection, kode: string, input: Cre
 
 /** Buat pelanggan (dipakai admin & nanti API register toko online). */
 export async function createPelanggan(input: CreatePelangganInput, conn?: PoolConnection): Promise<PelangganDTO> {
-  if (conn) {
-    const kode = input.kode ?? await generateKode(conn);
-    await insertPelangganRow(conn, kode, input);
-    const [rows] = await conn.query<RowDataPacket[]>(`SELECT ${COLUMNS} FROM pelanggan WHERE kode = ? LIMIT 1`, [kode]);
-    return pelangganToDTO(rows[0] as PelangganRow);
+  // Kode dari user yang bentrok = kesalahan user → biarkan ER_DUP_ENTRY
+  // diteruskan (route memetakan 409 DUPLICATE_KODE). Kode auto-generated yang
+  // bentrok = balapan → retry dengan kode baru.
+  const simpanDengan = async (koneksi: PoolConnection | undefined, kode: string): Promise<PelangganDTO> => {
+    if (koneksi) {
+      await insertPelangganRow(koneksi, kode, input);
+      const [rows] = await koneksi.query<RowDataPacket[]>(`SELECT ${COLUMNS} FROM pelanggan WHERE kode = ? LIMIT 1`, [kode]);
+      return pelangganToDTO(rows[0] as PelangganRow);
+    }
+    const result = await execute(
+      `INSERT INTO pelanggan (kode, nama, email, telepon, alamat, kecamatan, is_member, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [kode, input.nama, input.email ?? null, input.telepon ?? null, input.alamat ?? null, input.kecamatan ?? null, input.isMember ? 1 : 0, input.isActive === false ? 0 : 1],
+    );
+    const created = await getPelanggan(result.insertId);
+    if (!created) throw new Error("Gagal membuat pelanggan.");
+    return created;
+  };
+
+  if (input.kode != null) {
+    return simpanDengan(conn, input.kode);
   }
-  const kode = input.kode ?? await generateKode();
-  const result = await execute(
-    `INSERT INTO pelanggan (kode, nama, email, telepon, alamat, kecamatan, is_member, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [kode, input.nama, input.email ?? null, input.telepon ?? null, input.alamat ?? null, input.kecamatan ?? null, input.isMember ? 1 : 0, input.isActive === false ? 0 : 1],
-  );
-  const created = await getPelanggan(result.insertId);
-  if (!created) throw new Error("Gagal membuat pelanggan.");
-  return created;
+  if (conn) {
+    // Di dalam transaksi bulk: MAX+1 melihat insert sendiri — ulangi bila
+    // tabrakan dengan transaksi paralel.
+    return ulangSaatDuplikat(async () => simpanDengan(conn, await generateKode(conn)));
+  }
+  return ulangSaatDuplikat(async () => simpanDengan(undefined, await generateKode()));
 }
 
 export async function updatePelanggan(id: number, input: UpdatePelangganInput): Promise<PelangganDTO | null> {

@@ -1,10 +1,11 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createPelanggan, listPelanggan, parseListParams, validatePelangganCreate } from "@/lib/pelanggan-service";
 import type { CreatePelangganInput } from "@/lib/pelanggan-types";
 
 export async function GET(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["pelanggan","pesanan"]);
+  if (tolak) return tolak;
   try {
     return ok(await listPelanggan(parseListParams(request.nextUrl.searchParams)));
   } catch (e) {
@@ -15,7 +16,8 @@ export async function GET(request: NextRequest) {
 
 /** POST /pelanggan — buat pelanggan (dipakai admin & nanti API register toko online). */
 export async function POST(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["pelanggan","pesanan"]);
+  if (tolak) return tolak;
   let body: unknown;
   try {
     body = await request.json();

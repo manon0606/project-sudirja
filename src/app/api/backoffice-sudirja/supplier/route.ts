@@ -1,10 +1,11 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createSupplier, listSupplier, parseListParams, validateSupplierCreate } from "@/lib/supplier-service";
 import type { CreateSupplierInput } from "@/lib/supplier-types";
 
 export async function GET(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["supplier","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   try {
     return ok(await listSupplier(parseListParams(request.nextUrl.searchParams)));
   } catch (e) {
@@ -14,7 +15,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["supplier","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   let body: unknown;
   try {
     body = await request.json();

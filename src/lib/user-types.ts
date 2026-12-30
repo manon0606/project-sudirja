@@ -23,12 +23,17 @@ export const FEATURE_CODES = [
   "promo",
   "user",
   "pembelian",
+  "hutang",
   "konsinyasi",
+  "pengiriman",
   "laporan",
+  "modal-awal",
   "pelanggan",
   "supplier",
   "commerce",
   "pemetaan",
+  "tarik-tunai",
+  "pengeluaran",
   "settings",
 ] as const;
 
@@ -40,6 +45,7 @@ export type UserErrorCode =
   | "USERNAME_TAKEN"
   | "EMAIL_TAKEN"
   | "ROLE_NOT_FOUND"
+  | "ROLE_NAME_TAKEN"
   | "UNAUTHORIZED"
   | "INTERNAL_ERROR";
 

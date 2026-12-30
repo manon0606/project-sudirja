@@ -186,13 +186,13 @@ export default function Pengembalian() {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row overflow-hidden" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="pengembalian" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Page header */}
-        <div className="px-8 py-6 border-b border-gray-200 bg-white">
-          <div className="flex items-center justify-between">
+        <div className="px-4 md:px-8 py-6 border-b border-gray-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <RotateCcw className="w-6 h-6" style={{ color: '#27b446' }} />
               <div>
@@ -219,7 +219,7 @@ export default function Pengembalian() {
         </div>
 
         {/* Filters */}
-        <div className="px-8 py-4 bg-white border-b border-gray-100">
+        <div className="px-4 md:px-8 py-4 bg-white border-b border-gray-100">
           <div className="flex items-center gap-3 flex-wrap">
             {/* Search */}
             <div className="flex-1 min-w-[260px]">
@@ -264,9 +264,9 @@ export default function Pengembalian() {
           </div>
 
           {showDateFilter && (
-            <div ref={dateFilterRef} className="mt-4 flex items-center gap-4 p-4 rounded-lg border-2"
+            <div ref={dateFilterRef} className="mt-4 flex flex-wrap items-center gap-4 p-4 rounded-lg border-2"
               style={{ borderColor: '#27b446', backgroundColor: 'rgba(39,180,70,0.05)' }}>
-              <div className="flex-1">
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Dari Tanggal</label>
                 <DatePicker
                   value={dateFrom}
@@ -276,7 +276,7 @@ export default function Pengembalian() {
                   style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
                 />
               </div>
-              <div className="flex-1">
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Sampai Tanggal</label>
                 <DatePicker
                   value={dateTo}
@@ -298,7 +298,7 @@ export default function Pengembalian() {
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 md:px-8 py-6">
           <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
             {listError && (
               <div className="px-6 py-3" style={{ backgroundColor: '#fee2e2' }}>
@@ -311,7 +311,8 @@ export default function Pengembalian() {
               </div>
             ) : (
             <>
-            <table className="w-full">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] lg:min-w-0">
               <thead style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                 <tr>
                   {([
@@ -391,11 +392,12 @@ export default function Pengembalian() {
                 )}
               </tbody>
             </table>
+            </div>
 
             {/* Pagination */}
             {sorted.length > 0 && (
-              <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm" style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                   <select
                     value={itemsPerPage}
@@ -407,7 +409,7 @@ export default function Pengembalian() {
                   </select>
                   <span className="text-sm" style={{ color: '#1a0408', opacity: 0.7 }}>per halaman</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
                     disabled={currentPage === 1}
@@ -492,7 +494,7 @@ function ReturnDetailModal({ data, onClose }: { data: ReturDTO; onClose: () => v
         {/* Body */}
         <div className="overflow-y-auto flex-1 px-6 py-5 space-y-5">
           {/* Meta grid */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {[
               { label: "No. Retur", value: data.noRetur, color: '#27b446' as string | undefined },
               { label: "No. Pesanan Asal", value: data.noPesanan, color: '#27b446' as string | undefined },
@@ -507,7 +509,7 @@ function ReturnDetailModal({ data, onClose }: { data: ReturDTO; onClose: () => v
           </div>
 
           {/* Jenis Retur + Status */}
-          <div className="flex gap-4">
+          <div className="flex flex-col sm:flex-row gap-4">
             <div className="flex-1 p-3 rounded-lg" style={{ backgroundColor: '#f9fafb' }}>
               <p className="text-xs mb-2" style={{ color: '#1a0408', opacity: 0.5 }}>Jenis Retur</p>
               <span className="px-3 py-1 rounded-full text-sm" style={{ backgroundColor: typeBg, color: typeText }}>
@@ -535,7 +537,8 @@ function ReturnDetailModal({ data, onClose }: { data: ReturDTO; onClose: () => v
           <div>
             <h3 className="mb-3" style={{ color: '#000000' }}>Produk yang Diretur</h3>
             <div className="border border-gray-200 rounded-xl overflow-hidden">
-              <table className="w-full">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] lg:min-w-0">
                 <thead style={{ backgroundColor: '#f9fafb' }}>
                   <tr>
                     <th className="px-4 py-3 text-left" style={{ color: '#000000' }}>Produk</th>
@@ -569,6 +572,7 @@ function ReturnDetailModal({ data, onClose }: { data: ReturDTO; onClose: () => v
                   </tr>
                 </tfoot>
               </table>
+              </div>
             </div>
           </div>
         </div>

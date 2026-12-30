@@ -206,13 +206,13 @@ export default function PesananKredit() {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row overflow-hidden" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="pesanan-kredit" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-8 py-6 border-b border-gray-200 bg-white">
-          <div className="flex items-center justify-between">
+        <div className="px-4 md:px-8 py-6 border-b border-gray-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <CreditCard className="w-6 h-6" style={{ color: '#27b446' }} />
               <div>
@@ -239,7 +239,7 @@ export default function PesananKredit() {
         </div>
 
         {/* Tabs */}
-        <div className="px-8 pt-4 bg-white border-b border-gray-200">
+        <div className="px-4 md:px-8 pt-4 bg-white border-b border-gray-200">
           <div className="flex gap-1">
             {([
               { key: "berjalan" as const, label: "Berjalan", count: berjalan.length },
@@ -272,7 +272,7 @@ export default function PesananKredit() {
         </div>
 
         {/* Filters */}
-        <div className="px-8 py-4 bg-white border-b border-gray-100">
+        <div className="px-4 md:px-8 py-4 bg-white border-b border-gray-100">
           <div className="flex items-center gap-3 flex-wrap">
             <div className="flex-1 min-w-[260px] relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
@@ -311,9 +311,9 @@ export default function PesananKredit() {
           </div>
 
           {showDateFilter && (
-            <div ref={dateFilterRef} className="mt-4 flex gap-4 p-4 rounded-lg border-2"
+            <div ref={dateFilterRef} className="mt-4 flex flex-wrap gap-4 p-4 rounded-lg border-2"
               style={{ borderColor: '#27b446', backgroundColor: 'rgba(39,180,70,0.05)' }}>
-              <div className="flex-1">
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Dari Tanggal</label>
                 <DatePicker value={dateFrom} max={dateTo || undefined}
                   onChange={v => {
@@ -325,7 +325,7 @@ export default function PesananKredit() {
                   style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
                 />
               </div>
-              <div className="flex-1">
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Sampai Tanggal</label>
                 <DatePicker value={dateTo} min={dateFrom || undefined}
                   onChange={v => {
@@ -349,7 +349,7 @@ export default function PesananKredit() {
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 md:px-8 py-6">
           <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
             {listError && (
               <div className="px-6 py-3" style={{ backgroundColor: '#fee2e2' }}>
@@ -362,7 +362,8 @@ export default function PesananKredit() {
               </div>
             ) : (
             <>
-            <table className="w-full">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] lg:min-w-0">
               <thead style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                 <tr>
                   {([
@@ -445,11 +446,12 @@ export default function PesananKredit() {
                 )}
               </tbody>
             </table>
+            </div>
 
             {/* Pagination */}
             {sorted.length > 0 && (
-              <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm" style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                   <select value={itemsPerPage}
                     onChange={e => { setPagination(prev => ({ ...prev, pageSize: Number(e.target.value), page: 1 })); }}
@@ -459,7 +461,7 @@ export default function PesananKredit() {
                   </select>
                   <span className="text-sm" style={{ color: '#1a0408', opacity: 0.7 }}>per halaman</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
                     disabled={currentPage === 1}
                     className="p-2 rounded-lg border border-gray-200 disabled:opacity-40 hover:bg-gray-50 transition-colors"
@@ -565,7 +567,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
   let cumulative = 0;
 
   return (
-    <Modal onClose={onClose} className="bg-white rounded-2xl shadow-2xl w-full mx-4 overflow-hidden flex relative max-w-[900px] max-h-[90vh]">
+    <Modal onClose={onClose} className="bg-white rounded-2xl shadow-2xl w-full mx-4 overflow-hidden flex flex-col sm:flex-row relative max-w-[900px] max-h-[90vh]">
 
         {/* Close button — fixed to top-right of popup */}
         <button
@@ -577,7 +579,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
         </button>
 
         {/* Left: Order Detail */}
-        <div className="flex-1 flex flex-col overflow-hidden border-r border-gray-200">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-gray-200">
           {/* Header */}
           <div className="px-6 py-4 border-b border-gray-200">
             <h2 style={{ color: '#000000' }}>Detail Pesanan</h2>
@@ -587,7 +589,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
           {/* Body */}
           <div className="overflow-y-auto flex-1 px-6 py-4 space-y-4">
             {/* Meta */}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
                 { label: "Tanggal", value: fmtWib(order.createdAt, "dd MMMM yyyy, HH:mm") },
                 { label: "Kasir", value: `${order.kasirNama} (${order.kasirUsername})` },
@@ -605,7 +607,8 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
             <div>
               <p className="mb-2 text-sm font-medium" style={{ color: '#000000' }}>Produk</p>
               <div className="border border-gray-200 rounded-lg overflow-hidden">
-                <table className="w-full">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[640px] lg:min-w-0">
                   <thead style={{ backgroundColor: '#f9fafb' }}>
                     <tr>
                       <th className="px-3 py-2 text-left text-sm" style={{ color: '#000000' }}>Produk</th>
@@ -633,12 +636,13 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                     </tr>
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           </div>
 
           {/* Footer */}
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
             <button onClick={onClose}
               className="flex-1 py-3 rounded-lg border-2 transition-colors hover:bg-red-50"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -655,7 +659,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
         </div>
 
         {/* Right: Credit Payment Panel */}
-        <div className="flex flex-col overflow-hidden" style={{ width: '360px', minWidth: '360px' }}>
+        <div className="flex flex-col overflow-hidden w-full sm:w-[360px] sm:min-w-[360px]">
           {/* Panel header */}
           <div className="px-5 py-4 border-b border-gray-200" style={{ backgroundColor: '#f9fafb' }}>
             <div className="flex items-center gap-2">
@@ -719,7 +723,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                   Maks: Rp {sisa.toLocaleString('id-ID')}
                 </p>
                 <div className="flex gap-2">
-                  <div className="flex-1 relative">
+                  <div className="flex-1 min-w-[220px] relative">
                     <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm"
                       style={{ color: '#1a0408', opacity: 0.5 }}>Rp</span>
                     <input
@@ -783,7 +787,8 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                 </p>
               ) : (
                 <div className="border border-gray-200 rounded-lg overflow-hidden">
-                  <table className="w-full">
+                  <div className="overflow-x-auto">
+                  <table className="w-full min-w-[640px] lg:min-w-0">
                     <thead style={{ backgroundColor: '#f9fafb' }}>
                       <tr>
                         <th className="px-3 py-2 text-left text-xs" style={{ color: '#000000' }}>Tanggal</th>
@@ -814,6 +819,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
               )}
             </div>

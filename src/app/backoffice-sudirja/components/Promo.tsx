@@ -154,7 +154,7 @@ function PromoForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, 
             </div>
           )}
           {/* Row 1: Kode + Tipe */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block mb-2 text-sm" style={labelStyle}>
                 Kode Promo <span style={{ color: '#e40b18' }}>*</span>
@@ -225,7 +225,7 @@ function PromoForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, 
           </div>
 
           {/* Row: Nilai Diskon + Minimal Belanja */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block mb-2 text-sm" style={labelStyle}>
                 Nilai Diskon {value.tipe === "Diskon %" ? "(%)" : "(Rp)"} <span style={{ color: '#e40b18' }}>*</span>
@@ -257,7 +257,7 @@ function PromoForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, 
           </div>
 
           {/* Row: Maksimal Diskon (khusus Diskon %) + Batas Kuota */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {value.tipe === "Diskon %" && (
               <div>
                 <label className="block mb-2 text-sm" style={labelStyle}>Maksimal Diskon (Rp)</label>
@@ -291,7 +291,7 @@ function PromoForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, 
           </div>
 
           {/* Row: Tanggal Mulai + Berakhir */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block mb-2 text-sm" style={labelStyle}>
                 Tanggal Mulai <span style={{ color: '#e40b18' }}>*</span>
@@ -323,7 +323,7 @@ function PromoForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, 
           </div>
 
           {/* Status */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block mb-2 text-sm" style={labelStyle}>Status</label>
               <button
@@ -384,7 +384,7 @@ function PromoForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, 
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3 flex-shrink-0">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3 flex-shrink-0">
           <button
             type="button"
             onClick={onClose}
@@ -481,7 +481,7 @@ function PromoDetailModal({ promo, onClose, onEdit, onToggleStatus }: PromoDetai
         {/* Nilai Diskon */}
         <div className="mb-6">
           <h3 className="mb-3" style={{ color: '#000000' }}>Nilai Diskon</h3>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
               <p className="text-sm mb-1" style={{ color: '#1a0408', opacity: 0.6 }}>Potongan</p>
               <p className="text-2xl" style={{ color: '#27b446' }}>{formatDiskon(promo)}</p>
@@ -559,7 +559,7 @@ function PromoDetailModal({ promo, onClose, onEdit, onToggleStatus }: PromoDetai
       </div>
 
       {/* Footer */}
-      <div className="px-6 py-4 border-t border-gray-200 flex items-center gap-3">
+      <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={onClose}
@@ -752,13 +752,13 @@ export default function Promo() {
   const rangeEnd = Math.min(page * itemsPerPage, total);
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="promo" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Promo</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -767,7 +767,7 @@ export default function Promo() {
             </div>
 
             {selected.size > 0 ? (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <span style={{ color: '#1a0408' }}>{selected.size} promo dipilih</span>
                 <button
                   onClick={() => void bulkSetActive(true)}
@@ -787,7 +787,7 @@ export default function Promo() {
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   onClick={() => void exportData()}
                   className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
@@ -843,9 +843,9 @@ export default function Promo() {
         </div>
 
         {/* Filter Section */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
-          <div className="flex items-center gap-4">
-            <div className="flex-1 relative">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex-1 min-w-[220px] relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
               <input
                 type="text"
@@ -882,7 +882,7 @@ export default function Promo() {
         </div>
 
         {/* Content - Scrollable */}
-        <div className="flex-1 overflow-auto p-8">
+        <div className="flex-1 overflow-auto p-4 md:p-8">
           {error && (
             <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
@@ -898,7 +898,7 @@ export default function Promo() {
             ) : items.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[720px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-center" style={{ width: '50px' }}>
@@ -992,7 +992,7 @@ export default function Promo() {
                 </div>
 
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
@@ -1319,7 +1319,7 @@ function BulkUploadPromoModal({ onClose, onDone }: BulkUploadPromoModalProps) {
       </div>
 
       {/* Footer */}
-      <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+      <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
         <button
           onClick={onClose}
           className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"

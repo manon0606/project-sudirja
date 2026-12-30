@@ -1,10 +1,11 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createRole, listRoles, validateRoleCreate } from "@/lib/user-service";
 
 /** GET /roles — daftar semua role + permission. */
 export async function GET(_request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   try {
     return ok(await listRoles());
   } catch (e) {
@@ -15,7 +16,8 @@ export async function GET(_request: NextRequest) {
 
 /** POST /roles — buat role baru (otomatis masuk komisi_settings via trigger). */
 export async function POST(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   let body: unknown;
   try {
     body = await request.json();
@@ -30,7 +32,7 @@ export async function POST(request: NextRequest) {
     return ok(await createRole(parsed.data), { status: 201 });
   } catch (e) {
     if ((e as { code?: string })?.code === "ER_DUP_ENTRY") {
-      return fail(409, "VALIDATION_ERROR", "Kode role sudah digunakan.");
+      return fail(409, "ROLE_NAME_TAKEN", "Kode role sudah digunakan.");
     }
     console.error("[roles/create]", e);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server.");

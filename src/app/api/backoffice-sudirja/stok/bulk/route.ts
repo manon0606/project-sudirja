@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { bulkUpdateStok, StokValidationError } from "@/lib/stok-service";
 import type { StokErrorCode } from "@/lib/stok-types";
 
@@ -10,6 +10,8 @@ const STOK_ERRORS: Record<string, StokErrorCode> = {
 
 /** POST /stok/bulk — body: { rows: [{ sku, qty, satuan?, catatan? }] } */
 export async function POST(request: NextRequest) {
+  const tolak = await tolakTanpaIzin(["stok","pembelian"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
 

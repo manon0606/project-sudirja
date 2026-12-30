@@ -217,13 +217,13 @@ export default function Pesanan() {
   };
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="daftar-pesanan" />
       
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Pesanan</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -231,7 +231,7 @@ export default function Pesanan() {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 onClick={() => void handleExportPesanan()}
                 className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
@@ -258,7 +258,7 @@ export default function Pesanan() {
         </div>
 
         {/* Filter Section */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
           <div className="flex flex-wrap items-center gap-4">
             {/* Search by ID */}
             <div className="flex-1 min-w-[250px]">
@@ -316,8 +316,8 @@ export default function Pesanan() {
 
           {/* Date Range Filter */}
           {showDateFilter && (
-            <div ref={dateFilterRef} className="mt-4 flex items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
-              <div className="flex-1">
+            <div ref={dateFilterRef} className="mt-4 flex flex-wrap items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                   Dari Tanggal
                 </label>
@@ -336,7 +336,7 @@ export default function Pesanan() {
                   } as any}
                 />
               </div>
-              <div className="flex-1">
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                   Sampai Tanggal
                 </label>
@@ -368,7 +368,7 @@ export default function Pesanan() {
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 md:px-8 py-6">
           <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
             {listError && (
               <div className="px-6 py-3" style={{ backgroundColor: '#fee2e2' }}>
@@ -381,7 +381,8 @@ export default function Pesanan() {
               </div>
             ) : (
             <>
-            <table className="w-full">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] lg:min-w-0">
               <thead style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                 <tr>
                   <th className="px-6 py-4 text-left">
@@ -491,11 +492,12 @@ export default function Pesanan() {
                 )}
               </tbody>
             </table>
+            </div>
 
             {/* Pagination */}
             {sortedOrders.length > 0 && (
-              <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                   <div className="relative">
                     <select
@@ -524,7 +526,7 @@ export default function Pesanan() {
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
                     disabled={currentPage === 1}
@@ -647,7 +649,7 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
         <div className="overflow-y-auto max-h-[calc(90vh-160px)] px-6 py-4">
           {/* Info Umum */}
           <div className="mb-6 p-4 rounded-lg border border-gray-200" style={{ backgroundColor: '#f9fafb' }}>
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <p className="text-sm mb-1" style={{ color: '#1a0408', opacity: 0.6 }}>Tanggal & Waktu</p>
                 <p style={{ color: '#000000' }}>
@@ -679,7 +681,8 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
           <div className="mb-6">
             <h3 className="mb-3" style={{ color: '#000000' }}>Produk</h3>
             <div className="border border-gray-200 rounded-lg overflow-hidden">
-              <table className="w-full">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] lg:min-w-0">
                 <thead style={{ backgroundColor: '#f9fafb' }}>
                   <tr>
                     <th className="px-4 py-3 text-left" style={{ color: '#000000' }}>Nama Produk</th>
@@ -703,6 +706,7 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
 
@@ -775,10 +779,31 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
               </div>
             </div>
           )}
+
+          {/* Pembayaran parsial dari POS (tunai + QRIS) — tampil bila datanya ada */}
+          {(order.bayarTunai != null || order.bayarQris != null) && (
+            <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+              <h3 className="mb-3" style={{ color: '#000000' }}>Pembayaran Parsial (POS)</h3>
+              <div className="space-y-2">
+                <div className="flex justify-between items-center">
+                  <span style={{ color: '#1a0408' }}>Dibayar Cash</span>
+                  <span style={{ color: '#1a0408' }}>
+                    Rp {(order.bayarTunai ?? 0).toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center pt-2 border-t border-gray-200">
+                  <span style={{ color: '#1a0408' }}>Sisa Pembayaran QRIS</span>
+                  <span style={{ color: '#27b446' }}>
+                    Rp {(order.bayarQris ?? 0).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex items-center gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center gap-3">
           {/* Retur — hanya untuk pesanan berstatus Selesai */}
           {order.status === "Selesai" && (
             <button
@@ -969,7 +994,8 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
 
               {/* Product table */}
               <div className="border border-gray-200 rounded-xl overflow-hidden mb-5">
-                <table className="w-full">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[640px] lg:min-w-0">
                   <thead style={{ backgroundColor: '#f9fafb' }}>
                     <tr>
                       {returnType === "sebagian" && <th className="px-4 py-3 text-center w-10" style={{ color: '#000000' }}></th>}
@@ -1071,6 +1097,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                     })}
                   </tbody>
                 </table>
+                </div>
               </div>
 
               {/* Refund preview */}
@@ -1129,7 +1156,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
               </div>
 
               {/* Summary info */}
-              <div className="grid grid-cols-2 gap-4 mb-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
                 {[
                   { label: "No. Pesanan", value: order.noPesanan },
                   { label: "Jenis Retur", value: returnType === "semua" ? "Semua Produk" : "Sebagian Produk" },
@@ -1181,7 +1208,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           {step === 1 ? (
             <>
               <button onClick={onClose}
@@ -1521,7 +1548,7 @@ function CreateOrderModal({ onClose, onCreated }: CreateOrderModalProps) {
               <label className="block mb-2" style={{ color: '#000000' }}>
                 Tipe Pesanan
               </label>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => { setOrderType("offline"); setSelectedPelanggan(null); setPelangganQuery(""); }}
@@ -1919,7 +1946,7 @@ function CreateOrderModal({ onClose, onCreated }: CreateOrderModalProps) {
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"

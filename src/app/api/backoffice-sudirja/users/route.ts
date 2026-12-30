@@ -1,10 +1,11 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
-import { createUser, listUsers, parseUserListParams, validateCreate } from "@/lib/user-service";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { createUser, listUsers, mapUserMutationError, parseUserListParams, validateCreate } from "@/lib/user-service";
 import type { CreateUserInput } from "@/lib/user-types";
 
 export async function GET(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   try {
     return ok(await listUsers(parseUserListParams(request.nextUrl.searchParams)));
   } catch (e) {
@@ -14,7 +15,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   let body: unknown;
   try {
     body = await request.json();
@@ -28,9 +30,8 @@ export async function POST(request: NextRequest) {
   try {
     return ok(await createUser(parsed.data as CreateUserInput), { status: 201 });
   } catch (e) {
-    if ((e as { code?: string })?.code === "ER_DUP_ENTRY") {
-      return fail(409, "USERNAME_TAKEN", "Username sudah digunakan.");
-    }
+    const terpetakan = mapUserMutationError(e);
+    if (terpetakan) return fail(terpetakan.status, terpetakan.code, terpetakan.message);
     console.error("[users/create]", e);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server.");
   }

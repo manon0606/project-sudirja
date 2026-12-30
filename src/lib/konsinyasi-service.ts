@@ -247,18 +247,57 @@ export function validateKonsinyasi(body: unknown): KonsinyasiValidation {
 // Generate nomor & create
 // ---------------------------------------------------------------------------
 
+/**
+ * True bila error MySQL aman di-retry pada transaksi yang sudah rollback:
+ * tabrakan UNIQUE (ER_DUP_ENTRY) maupun deadlock (ER_LOCK_DEADLOCK) — dua
+ * request paralel bisa saling mengunci di indeks unik saat INSERT.
+ */
+function isDuplikat(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  return code === "ER_DUP_ENTRY" || code === "ER_LOCK_DEADLOCK";
+}
+
+/**
+ * Ulangi aksi bila tabrakan UNIQUE (ER_DUP_ENTRY) — balapan nomor antar
+ * request bersamaan; nomor baru digenerate tiap percobaan. Backoff acak kecil
+ * agar request paralel tidak serempak mencoba lagi pada milidetik yang sama.
+ */
+async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 3): Promise<T> {
+  let terakhir: unknown = null;
+  for (let percobaan = 0; percobaan < maksPercobaan; percobaan++) {
+    try {
+      return await aksi();
+    } catch (e) {
+      if (!isDuplikat(e)) throw e;
+      terakhir = e;
+      if (percobaan < maksPercobaan - 1) {
+        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 45)));
+      }
+    }
+  }
+  throw terakhir;
+}
+
+/**
+ * Nomor konsinyasi `KON-YYYYMMDD-NNN` — MAX(suffix)+1 per hari (bukan COUNT,
+ * supaya penghapusan baris tidak menghasilkan nomor duplikat) dan memakai
+ * koneksi transaksi yang sama agar tidak ada balapan baca-tulis.
+ */
 export async function generateNoKonsinyasi(conn?: PoolConnection): Promise<string> {
   const now = new Date();
   const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const countQ = `SELECT COUNT(*) total FROM konsinyasi WHERE no_konsinyasi LIKE ?`;
+  const prefix = `KON-${ymd}-`;
+  // SUBSTRING(no_konsinyasi, prefix.length + 1) → bagian "001" di belakang strip.
+  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_konsinyasi, ${prefix.length + 1}) AS UNSIGNED)), 0) + 1 AS next
+               FROM konsinyasi WHERE no_konsinyasi LIKE ?`;
   if (conn) {
-    const [rows] = await conn.query<RowDataPacket[]>(countQ, [`KON-${ymd}-%`]);
-    const next = Number(rows[0]?.total ?? 0) + 1;
-    return `KON-${ymd}-${String(next).padStart(3, "0")}`;
+    // FOR UPDATE: current read (melihat commit transaksi lain) + kunci rentang,
+    // sehingga penomoran paralel terserialisasi dan tidak menghasilkan duplikat.
+    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`, [`${prefix}%`]);
+    return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
   }
-  const { rows } = await query<RowDataPacket[]>(countQ, [`KON-${ymd}-%`]);
-  const next = Number(rows[0]?.total ?? 0) + 1;
-  return `KON-${ymd}-${String(next).padStart(3, "0")}`;
+  const { rows } = await query<RowDataPacket[]>(sql, [`${prefix}%`]);
+  return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
 }
 
 async function supplierExists(id: number, conn?: PoolConnection): Promise<boolean> {
@@ -314,7 +353,9 @@ async function mutasiStok(conn: PoolConnection, produkSatuanId: number, delta: n
 }
 
 export async function createKonsinyasi(input: CreateKonsinyasiInput): Promise<KonsinyasiDTO> {
-  const id = await withTransaction<number>(async (conn) => {
+  // Retry seluruh transaksi bila tabrakan nomor (ER_DUP_ENTRY) — nomor baru
+  // digenerate tiap percobaan dan transaksi sebelumnya sudah di-rollback.
+  const id = await ulangSaatDuplikat(() => withTransaction<number>(async (conn) => {
     if (!await supplierExists(input.supplierId, conn)) throw new Error("SUPPLIER_NOT_FOUND");
     const no = await generateNoKonsinyasi(conn);
     const [result] = await conn.query<ResultSetHeader>(
@@ -347,7 +388,7 @@ export async function createKonsinyasi(input: CreateKonsinyasiInput): Promise<Ko
       await mutasiStok(conn, produkSatuanId, it.qtyKonsinyasi, `Konsinyasi ${no} — ${it.namaProduk} (${satuan.nama})`);
     }
     return result.insertId;
-  });
+  }));
   const created = await getKonsinyasiById(id);
   if (!created) throw new Error("Gagal membuat konsinyasi.");
   return created;

@@ -1,10 +1,11 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { getKomisiSettings, updateKomisiSetting } from "@/lib/komisi-service";
 import { getRoleByName } from "@/lib/user-service";
 
 export async function GET(_request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   try {
     return ok(await getKomisiSettings());
   } catch (e) {
@@ -14,7 +15,8 @@ export async function GET(_request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   let body: unknown;
   try {
     body = await request.json();

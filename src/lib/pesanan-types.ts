@@ -105,6 +105,9 @@ export interface PesananDTO {
   total: number;
   uangDiterima: number;
   kembalian: number;
+  /** Pembayaran parsial dari POS (null untuk record lama / bukan POS). */
+  bayarTunai: number | null;
+  bayarQris: number | null;
   /** Cash in / out opsional dari POS (untuk laporan keuangan). */
   cashIn: number | null;
   cashOut: number | null;
@@ -147,6 +150,30 @@ export interface CreatePesananInput {
   noPesanan?: string | null;
   /** Waktu transaksi terjadi di perangkat (ISO-8601), bukan waktu push. */
   terjadiAt?: string | null;
+  /**
+   * Diskon eksplisit dari perangkat POS (rupiah; number atau string numerik).
+   * Bila dikirim, nilai INI yang dipakai (diskon benar-benar diberikan di meja
+   * kasir — offline-first), bukan hasil hitungan voucher. Dijepit 0..subtotal.
+   */
+  diskonAmount?: number | string | null;
+  /** Diskon persen eksplisit dari POS (disimpan apa adanya, dijepit 0..100). */
+  diskonPersen?: number | string | null;
+  /**
+   * Subtotal versi POS — dipakai untuk validasi silang; bila tidak cocok dengan
+   * Σ items, hitungan items yang dipakai sebagai sumber kebenaran (beda tidak
+   * menggagalkan transaksi).
+   */
+  subtotal?: number | string | null;
+  /** Pembayaran parsial — bagian tunai yang diterima kasir POS. */
+  bayarTunai?: number | string | null;
+  /** Pembayaran parsial — bagian QRIS (sisa pembayaran non-tunai). */
+  bayarQris?: number | string | null;
+  /**
+   * Kunci idempotensi transaksi lokal perangkat POS (unik, lintas perangkat).
+   * Bila ada, idempotensi memakai kunci ini lebih dulu sehingga penjualan
+   * perangkat lain tidak pernah dianggap duplikat.
+   */
+  localId?: string | null;
 }
 
 /** Update pengiriman commerce (assign kurir / ubah status). */

@@ -207,7 +207,7 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
       <div className="overflow-y-auto flex-1 px-6 py-4">
         <div className="space-y-6">
           {/* Info dasar */}
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <label className="block mb-2" style={{ color: '#000000' }}>
                 Nomor Konsinyasi <span style={{ color: '#e40b18' }}>*</span>
@@ -240,7 +240,7 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
                 <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" style={{ color: '#27b446' }} />
               </div>
             </div>
-            <div className="col-span-3">
+            <div className="sm:col-span-2 lg:col-span-3">
               <label className="block mb-2" style={{ color: '#000000' }}>Catatan</label>
               <input value={catatan} onChange={(e) => setCatatan(e.target.value)} placeholder="Catatan (opsional)"
                 className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
@@ -284,7 +284,8 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
             <div>
               <label className="block mb-2" style={{ color: '#000000' }}>Produk Dipilih ({items.length})</label>
               <div ref={productListRef} className="border border-gray-200 rounded-lg overflow-hidden max-h-[400px] overflow-y-auto">
-                <table className="w-full">
+                <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] lg:min-w-0">
                   <thead style={{ backgroundColor: '#f9fafb' }}>
                     <tr>
                       <th className="px-4 py-3 text-left" style={{ color: '#000000' }}>Produk</th>
@@ -385,6 +386,7 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
                     })}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           )}
@@ -417,7 +419,7 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
       </div>
 
       {/* Footer */}
-      <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+      <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
         <button onClick={onClose} className="flex-1 py-3 rounded-lg border transition-colors"
           style={{ borderColor: '#e40b18', color: '#e40b18' }}>Batal</button>
         <button onClick={() => void submit()} disabled={busy}
@@ -455,7 +457,7 @@ function DetailModal({ data, onClose, onSetSelesai, onDelete }: {
       </div>
       <div className="overflow-y-auto flex-1 px-6 py-4">
         {/* Header info */}
-        <div className="grid grid-cols-2 gap-4 mb-5">
+        <div className="grid grid-cols-1 gap-4 mb-5 sm:grid-cols-2">
           <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
             <p className="text-sm mb-1 flex items-center gap-2" style={{ color: '#1a0408', opacity: 0.6 }}>
               <Building2 className="w-4 h-4" /> Supplier
@@ -478,7 +480,8 @@ function DetailModal({ data, onClose, onSetSelesai, onDelete }: {
 
         {/* Items */}
         <div className="rounded-lg border border-gray-200 overflow-hidden mb-5">
-          <table className="w-full">
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[720px] lg:min-w-0">
             <thead style={{ backgroundColor: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
               <tr>
                 <th className="px-4 py-2 text-left text-xs" style={{ color: '#1a0408' }}>Produk</th>
@@ -512,6 +515,7 @@ function DetailModal({ data, onClose, onSetSelesai, onDelete }: {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
 
         {/* Total */}
@@ -532,7 +536,7 @@ function DetailModal({ data, onClose, onSetSelesai, onDelete }: {
         </div>
       </div>
 
-      <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-between gap-3">
+      <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex gap-2">
           {data.status === "aktif" && (
             <button onClick={() => onSetSelesai(data.id)}
@@ -747,20 +751,20 @@ export default function Konsinyasi() {
   const rangeEnd = Math.min(pagination.page * pagination.pageSize, pagination.total);
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="konsinyasi" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 py-6 md:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Konsinyasi</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
                 Kelola titipan barang dari supplier
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button onClick={() => void exportData()}
                 className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
                 style={{ borderColor: '#27b446', color: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}
@@ -805,7 +809,7 @@ export default function Konsinyasi() {
         </div>
 
         {/* Filter */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 py-4 md:px-8">
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex-1 min-w-[220px] relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
@@ -836,7 +840,7 @@ export default function Konsinyasi() {
             )}
           </div>
           {showDateFilter && (
-            <div className="mt-4 flex items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+            <div className="mt-4 flex flex-wrap items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
               <div className="flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Dari Tanggal</label>
                 <DatePicker value={dateFrom} max={dateTo || undefined}
@@ -856,7 +860,7 @@ export default function Konsinyasi() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 py-6 md:px-8">
           {error && (
             <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
@@ -868,7 +872,7 @@ export default function Konsinyasi() {
             ) : items.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[720px] lg:min-w-0">
                     <thead style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                       <tr>
                         <th className="px-6 py-4 text-left">
@@ -932,7 +936,7 @@ export default function Konsinyasi() {
                   </table>
                 </div>
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
@@ -1106,7 +1110,7 @@ function ReturnKonsinyasiModal({ data, busy, onClose, onReturn }: ReturnKonsinya
             Nilai ini akan dikurangi dari pembayaran ke vendor.
           </p>
         </div>
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={() => setShowConfirmation(false)}
             className="flex-1 py-3 rounded-lg border transition-colors"
@@ -1161,7 +1165,8 @@ function ReturnKonsinyasiModal({ data, busy, onClose, onReturn }: ReturnKonsinya
         ) : (
           <>
             <div className="border border-gray-200 rounded-lg overflow-hidden mb-4">
-              <table className="w-full">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] lg:min-w-0">
                 <thead style={{ backgroundColor: '#f9fafb' }}>
                   <tr>
                     <th className="px-4 py-3 text-left" style={{ color: '#000000' }}>Produk</th>
@@ -1228,6 +1233,7 @@ function ReturnKonsinyasiModal({ data, busy, onClose, onReturn }: ReturnKonsinya
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
 
             <div className="p-4 rounded-lg border-2" style={{ borderColor: '#3b82f6', backgroundColor: 'rgba(59, 130, 246, 0.05)' }}>
@@ -1249,7 +1255,7 @@ function ReturnKonsinyasiModal({ data, busy, onClose, onReturn }: ReturnKonsinya
       </div>
 
       {/* Footer */}
-      <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+      <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
         <button
           onClick={onClose}
           className="flex-1 py-3 rounded-lg border transition-colors"

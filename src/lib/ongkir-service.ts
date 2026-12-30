@@ -43,12 +43,23 @@ export interface OngkirValidation {
   details?: Record<string, string>;
 }
 
+/**
+ * Ambil nilai ongkir mentah secara ketat: harus number atau string numerik.
+ * `null`/`undefined`/string kosong → NaN → ditolak (dulu `Number(null) === 0`
+ * sehingga null diterima sebagai 0 — celah yang kini ditutup).
+ */
+export function parseOngkirNilai(raw: unknown): number {
+  if (typeof raw === "number") return raw;
+  if (typeof raw === "string" && raw.trim() !== "") return Number(raw);
+  return NaN;
+}
+
 export function validateCreate(body: unknown): OngkirValidation {
   const details: Record<string, string> = {};
   const b = (body ?? {}) as Record<string, unknown>;
   const kode = typeof b.kode === "string" ? b.kode.trim() : "";
   const kecamatan = typeof b.kecamatan === "string" ? b.kecamatan.trim() : "";
-  const ongkir = typeof b.ongkir === "number" ? b.ongkir : Number(b.ongkir);
+  const ongkir = parseOngkirNilai(b.ongkir);
 
   if (!KODE_RE.test(kode)) details.kode = "Kode 2-20 karakter (huruf, angka, _ atau -).";
   if (!kecamatan || kecamatan.length > 100) details.kecamatan = "Nama kecamatan wajib diisi (maksimal 100 karakter).";
@@ -77,7 +88,8 @@ export function validateUpdate(body: unknown): { ok: boolean; data?: UpdateOngki
     else data.kecamatan = kecamatan;
   }
   if (b.ongkir !== undefined) {
-    const ongkir = typeof b.ongkir === "number" ? b.ongkir : Number(b.ongkir);
+    // null / string kosong juga harus ditolak di PATCH (bukan diam-diam jadi 0).
+    const ongkir = parseOngkirNilai(b.ongkir);
     if (!Number.isFinite(ongkir) || ongkir < 0) details.ongkir = "Ongkir wajib angka >= 0.";
     else data.ongkir = Math.round(ongkir);
   }

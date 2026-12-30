@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import bwipjs from "bwip-js/node";
-import { fail, requireAdmin } from "@/lib/api-helpers";
+import { fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import type { BarcodeFormat } from "@/lib/product-types";
 
 /**
@@ -24,6 +24,8 @@ const BCID: Record<BarcodeFormat, string> = {
 };
 
 export async function POST(request: NextRequest) {
+  const tolak = await tolakTanpaIzin(["produk"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   let body: unknown;

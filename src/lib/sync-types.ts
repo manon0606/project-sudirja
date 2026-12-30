@@ -117,13 +117,19 @@ export interface SyncPullResponse {
 
 /** Satu item di batch push. */
 export interface SyncPushItemResult {
-  /** Kunci dari perangkat (noPesanan / noRetur / clientRef). */
+  /** Kunci dari perangkat (noPesanan / noRetur / clientRef) — untuk mencocokkan hasil. */
   key: string;
   status: "ok" | "failed";
   /** `true` bila ternyata sudah tercatat sebelumnya (retry offline). */
   duplicate: boolean;
   id: number | null;
   message: string | null;
+  /**
+   * Nomor pesanan AKHIR di server — bisa berbeda dari `key` bila nomor dari
+   * perangkat bentrok dengan transaksi lain dan diganti generator server.
+   * POS memakai ini untuk menyelaraskan nomor lokalnya (khusus hasil pesanan).
+   */
+  noPesanan?: string | null;
 }
 
 /** Retur dalam batch — perlu `noPesanan` untuk menemukan pesanan induknya. */
@@ -138,12 +144,44 @@ export type SyncPushPesanan = CreatePesananInput & {
   kasirUsername?: string | null;
 };
 
+/**
+ * Peristiwa shift dari POS (diproses lewat fungsi `bukaShift`/`tutupShift`/
+ * `catatKas` di shift-service — tidak duplikat logika).
+ * `clientRef` menjadi kunci idempotensi sekaligus `key` hasil.
+ */
+export interface SyncPushShift {
+  /** Aksi shift: "buka" | "kas" | "tutup". */
+  aksi: "buka" | "kas" | "tutup";
+  /** Kunci idempotensi dari perangkat (clientRef). */
+  clientRef: string;
+  /** Kode shift (`SHIFT-…`); untuk aksi kas/tutup merujuk shift yang sedang berjalan. */
+  kode?: string | null;
+  deviceId?: string | null;
+  cashierUsername?: string | null;
+  cashierNama?: string | null;
+  /** Uang awal kasir (aksi buka) / uang fisik hitungan saat tutup (aksi tutup). */
+  openingBalance?: number | string | null;
+  closingBalance?: number | string | null;
+  setoran?: number | string | null;
+  catatan?: string | null;
+  /** Aksi kas: "masuk" | "keluar" + jumlah. */
+  tipe?: "masuk" | "keluar";
+  jumlah?: number | string | null;
+  dicatatOleh?: string | null;
+  /** Waktu kejadian di perangkat (ISO-8601) untuk akurasi rekap offline. */
+  openedAt?: string | null;
+  closedAt?: string | null;
+  occurredAt?: string | null;
+}
+
 export interface SyncPushInput {
   /** Id perangkat pengirim (FR-02), opsional. */
   deviceId?: string | null;
   pesanan?: SyncPushPesanan[] | null;
   retur?: SyncPushRetur[] | null;
   kreditPembayaran?: SyncPushKreditPembayaran[] | null;
+  /** Peristiwa shift kasir (buka/kas/tutup). */
+  shift?: SyncPushShift[] | null;
   approval?: PosApprovalLogInput[] | null;
 }
 
@@ -152,6 +190,7 @@ export interface SyncPushResponse {
   pesanan: SyncPushItemResult[];
   retur: SyncPushItemResult[];
   kreditPembayaran: SyncPushItemResult[];
+  shift: SyncPushItemResult[];
   approval: SyncPushItemResult[];
 }
 

@@ -9,6 +9,7 @@ import type {
   RoleDTO,
   UpdateUserInput,
   UserDTO,
+  UserErrorCode,
   UserListResponse,
 } from "@/lib/user-types";
 
@@ -71,11 +72,15 @@ export async function getRoleByName(name: string): Promise<RoleDTO | null> {
 export function validateRoleCreate(body: unknown): { ok: boolean; data?: { name: string; label: string; permissions: string[] }; details?: Record<string, string> } {
   const details: Record<string, string> = {};
   const b = (body ?? {}) as Record<string, unknown>;
-  const name = typeof b.name === "string" ? b.name.trim().toLowerCase() : "";
+  // Validasi regex dilakukan pada nilai MENTAH (sebelum normalisasi) — huruf
+  // besar harus ditolak sesuai kontrak "Kode role huruf kecil, ...", bukan
+  // diam-diam dinormalisasi menjadi huruf kecil.
+  const nameMentah = typeof b.name === "string" ? b.name.trim() : "";
+  const name = nameMentah.toLowerCase();
   const label = typeof b.label === "string" ? b.label.trim() : "";
   const permissions = Array.isArray(b.permissions) ? b.permissions.filter((p): p is string => typeof p === "string") : [];
 
-  if (!ROLE_RE.test(name)) details.name = "Kode role huruf kecil, angka, _ atau - (2-50).";
+  if (!ROLE_RE.test(nameMentah)) details.name = "Kode role huruf kecil, angka, _ atau - (2-50).";
   if (!label || label.length > 100) details.label = "Label role wajib diisi.";
   if (!details.name && ["superadmin", "supervisor", "kasir", "kurir", "gudang", "owner"].includes(name)) {
     details.name = "Kode role sudah dipakai sistem.";
@@ -331,6 +336,30 @@ async function credentialsTaken(
   );
   if (userRows[0]) taken.username = true;
   return taken;
+}
+
+/**
+ * Petakan error mutasi user (create/update) ke bentuk envelope respons route.
+ * Service melempar `Error` dengan message berupa kode ("USERNAME_TAKEN",
+ * "EMAIL_TAKEN", "ROLE_NOT_FOUND"); helper ini menerjemahkannya menjadi
+ * (status HTTP, error.code, message) yang jujur — dipakai POST /users dan
+ * PATCH /users/[id]. Mengembalikan null bila error tidak dikenal (route → 500).
+ */
+export function mapUserMutationError(
+  e: unknown,
+): { status: number; code: UserErrorCode; message: string } | null {
+  const msg = e instanceof Error ? e.message : "";
+  const codeDb = typeof e === "object" && e !== null ? (e as { code?: string }).code : undefined;
+  if (msg === "USERNAME_TAKEN" || codeDb === "ER_DUP_ENTRY") {
+    return { status: 409, code: "USERNAME_TAKEN", message: "Username sudah digunakan." };
+  }
+  if (msg === "EMAIL_TAKEN") {
+    return { status: 409, code: "EMAIL_TAKEN", message: "Email sudah terdaftar." };
+  }
+  if (msg === "ROLE_NOT_FOUND") {
+    return { status: 422, code: "ROLE_NOT_FOUND", message: "Role tidak ditemukan." };
+  }
+  return null;
 }
 
 export async function createUser(input: CreateUserInput): Promise<UserDTO> {

@@ -2,6 +2,7 @@ import { apiFetch } from "@/lib/api-client";
 import { fmtWib } from "@/lib/date-utils";
 import type {
   CreatePembelianInput,
+  MetodeBayar,
   PembelianDTO,
   PembelianListResponse,
 } from "@/lib/pembelian-types";
@@ -14,6 +15,8 @@ export interface PembelianListParams {
   dateTo?: string;
   sortBy?: string;
   sortOrder?: "asc" | "desc";
+  /** Filter metode bayar ("Tunai" | "Kredit"); kosong = semua. */
+  metodeBayar?: MetodeBayar;
 }
 
 function qs(p: PembelianListParams): string {
@@ -39,6 +42,17 @@ export function createPembelian(input: CreatePembelianInput): Promise<PembelianD
 
 export function deletePembelian(id: number): Promise<{ message: string }> {
   return apiFetch(`/api/backoffice-sudirja/pembelian/${id}`, { method: "DELETE" });
+}
+
+/** Input pembayaran angsuran hutang pembelian Kredit. */
+export interface BayarPembelianPayload {
+  jumlah: number;
+  catatan?: string | null;
+}
+
+/** Catat angsuran/pembayaran hutang pembelian Kredit. */
+export function bayarPembelian(id: number, input: BayarPembelianPayload): Promise<PembelianDTO> {
+  return apiFetch(`/api/backoffice-sudirja/pembelian/${id}/bayar`, { method: "POST", body: JSON.stringify(input) });
 }
 
 export interface BulkPembelianResult {

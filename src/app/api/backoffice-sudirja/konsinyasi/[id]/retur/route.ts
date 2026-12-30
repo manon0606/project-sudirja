@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { returKonsinyasi } from "@/lib/konsinyasi-service";
 import type { ReturKonsinyasiItemInput } from "@/lib/konsinyasi-types";
 
@@ -10,9 +10,10 @@ type Ctx = { params: Promise<{ id: string }> };
  * Body: { items: [{ id: <konsinyasi_item.id>, qtyReturn: <qty> }] }
  */
 export async function POST(request: NextRequest, ctx: Ctx) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["konsinyasi"]);
+  if (tolak) return tolak;
   const id = Number((await ctx.params).id);
-  if (!Number.isInteger(id)) return fail(422, "VALIDATION_ERROR", "ID konsinyasi tidak valid.");
+  if (!Number.isInteger(id) || id <= 0) return fail(422, "VALIDATION_ERROR", "ID konsinyasi tidak valid.");
 
   let body: unknown;
   try {

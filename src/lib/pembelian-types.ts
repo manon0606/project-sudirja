@@ -67,6 +67,21 @@ export interface SupplierRingkas {
   telepon: string | null;
 }
 
+/** Metode bayar pembelian (kolom `pembelian.metode_bayar`). */
+export type MetodeBayar = "Tunai" | "Kredit";
+
+/** Status hutang ke supplier: lunas bila sisa hutang <= 0. */
+export type StatusHutang = "Lunas" | "Belum Lunas";
+
+/** Satu catatan pembayaran/angsuran hutang pembelian (tabel `pembelian_bayar`). */
+export interface PembelianBayarDTO {
+  id: number;
+  jumlah: number;
+  catatan: string | null;
+  dicatatOleh: string;
+  createdAt: string;
+}
+
 export interface PembelianDTO {
   id: number;
   noPembelian: string;
@@ -82,6 +97,19 @@ export interface PembelianDTO {
   totalPpn: number;
   grandTotal: number;
   estimasiLaba: number;        // jika semua qty terjual dgn harga jual
+  /** Metode bayar pembelian; data lama default "Tunai". */
+  metodeBayar: MetodeBayar;
+  /** Label periode kredit (4 nilai tetap) — null bila Tunai. */
+  periodeKredit: string | null;
+  /** Jatuh tempo kredit ('YYYY-MM-DD') — null bila Tunai. */
+  jatuhTempo: string | null;
+  /** Σ pembelian_bayar.jumlah (server-computed, tidak disimpan sebagai kolom). */
+  totalDibayar: number;
+  /** grandTotal − totalDibayar; ≤ 0 berarti lunas. */
+  sisaHutang: number;
+  statusHutang: StatusHutang;
+  /** Riwayat angsuran — diisi di getPembelianById/bayarPembelian. */
+  pembayaran?: PembelianBayarDTO[];
 }
 
 export interface CreatePembelianPecahanInput {
@@ -122,6 +150,17 @@ export interface CreatePembelianInput {
   ppn?: number;
   catatan?: string | null;
   items: CreatePembelianItemInput[];
+  /** Default "Tunai" bila tidak dikirim. */
+  metodeBayar?: MetodeBayar;
+  /** Wajib salah satu dari 4 label bila metodeBayar = "Kredit". */
+  periodeKredit?: string | null;
+}
+
+/** Input pembayaran/angsuran hutang pembelian kredit (tabel `pembelian_bayar`). */
+export interface BayarPembelianInput {
+  jumlah: number;
+  catatan?: string | null;
+  dicatatOleh: string;
 }
 
 export interface PembelianListResponse {

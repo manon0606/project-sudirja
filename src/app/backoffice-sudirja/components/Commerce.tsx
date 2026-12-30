@@ -95,7 +95,7 @@ function PilihKurirModal({ onClose, onAssign, kurirs, busy, order }: {
             </div>
           )}
         </div>
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
             style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -211,7 +211,8 @@ function OrderDetailModal({ order, onClose, onPilihKurir, onSelesaikan, busy }: 
           <div className="mb-5">
             <p className="font-medium mb-2" style={{ color: '#000000' }}>Item Pesanan</p>
             <div className="rounded-lg border border-gray-200 overflow-hidden">
-              <table className="w-full">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] lg:min-w-0">
                 <thead style={{ backgroundColor: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
                   <tr>
                     <th className="px-4 py-2 text-left text-xs" style={{ color: '#1a0408' }}>Produk</th>
@@ -231,6 +232,7 @@ function OrderDetailModal({ order, onClose, onPilihKurir, onSelesaikan, busy }: 
                   ))}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
 
@@ -254,7 +256,7 @@ function OrderDetailModal({ order, onClose, onPilihKurir, onSelesaikan, busy }: 
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-between gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center justify-between gap-3">
           {order.statusPengiriman === "Diantar" ? (
             <button onClick={() => onSelesaikan(order)}
               disabled={busy}
@@ -470,13 +472,13 @@ export default function Commerce() {
 
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="commerce" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Commerce</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -494,7 +496,7 @@ export default function Commerce() {
         </div>
 
         {/* Filter Section */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex-1 min-w-[220px] relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
@@ -544,15 +546,15 @@ export default function Commerce() {
           </div>
 
           {showDateFilter && (
-            <div className="mt-4 flex items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
-              <div className="flex-1">
+            <div className="mt-4 flex flex-wrap items-center gap-4 p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Dari Tanggal</label>
                 <DatePicker value={dateFrom} max={dateTo || undefined}
                   onChange={(v) => { setDateFrom(v); if (dateTo && v && v > dateTo) setDateTo(""); setPagination((p) => ({ ...p, page: 1 })); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
                   style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any} />
               </div>
-              <div className="flex-1">
+              <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Sampai Tanggal</label>
                 <DatePicker value={dateTo} min={dateFrom || undefined}
                   onChange={(v) => { setDateTo(v); if (dateFrom && v && v < dateFrom) setDateFrom(""); setPagination((p) => ({ ...p, page: 1 })); }}
@@ -564,7 +566,7 @@ export default function Commerce() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 md:px-8 py-6">
           {listError && (
             <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {listError}</p>
@@ -582,7 +584,7 @@ export default function Commerce() {
             ) : orders.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[900px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-center" style={{ width: '50px' }}>
@@ -678,8 +680,8 @@ export default function Commerce() {
                 </div>
 
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
                       <select value={pagination.pageSize} onChange={(e) => { setPagination((p) => ({ ...p, pageSize: Number(e.target.value), page: 1 })); }}
@@ -693,7 +695,7 @@ export default function Commerce() {
                       Menampilkan {rangeStart} - {rangeEnd} dari {pagination.total} pesanan
                     </span>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button onClick={() => setPagination((p) => ({ ...p, page: Math.max(1, p.page - 1) }))} disabled={pagination.page === 1}
                       className="p-2 rounded-lg border border-gray-200 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-gray-50 transition-colors" style={{ color: '#1a0408' }}>
                       <ChevronLeft className="w-5 h-5" />
@@ -734,8 +736,8 @@ export default function Commerce() {
 
       {/* Bulk action */}
       {selectedOrderIds.length > 0 && (
-        <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 z-40">
-          <div className="bg-white rounded-xl shadow-2xl border-2 px-6 py-4 flex items-center gap-4" style={{ borderColor: '#27b446' }}>
+        <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 z-40 w-[calc(100%-2rem)] sm:w-auto">
+          <div className="bg-white rounded-xl shadow-2xl border-2 px-6 py-4 flex flex-wrap items-center gap-4" style={{ borderColor: '#27b446' }}>
             <span style={{ color: '#000000' }}>{selectedOrderIds.length} pesanan dipilih</span>
             <div className="h-6 w-px bg-gray-300" />
             {selectedMenunggu.length > 0 && (

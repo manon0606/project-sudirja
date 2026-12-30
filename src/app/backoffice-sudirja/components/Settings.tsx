@@ -86,12 +86,12 @@ export default function Settings() {
   };
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="settings" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
           <div>
             <h1 style={{ color: '#000000' }}>Pengaturan</h1>
             <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -101,7 +101,7 @@ export default function Settings() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto p-8">
+        <div className="flex-1 overflow-auto p-4 md:p-8">
           {loading ? (
             <div className="py-16 text-center">
               <p style={{ color: '#1a0408', opacity: 0.6 }}>Memuat pengaturan...</p>
@@ -159,7 +159,7 @@ export default function Settings() {
 
                   {/* Status API Key */}
                   <div className="p-4 rounded-lg" style={{ backgroundColor: '#f9fafb' }}>
-                    <div className="flex items-center justify-between mb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
                       <div>
                         <label className="block text-sm" style={{ color: '#1a0408', opacity: 0.7 }}>
                           Status API Key
@@ -192,7 +192,7 @@ export default function Settings() {
                     {newApiKey && (
                       <div className="mt-3 p-4 rounded-lg border-2"
                         style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
-                        <div className="flex items-center justify-between mb-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                           <p className="text-sm font-medium flex items-center gap-2" style={{ color: '#27b446' }}>
                             <KeyRound className="w-4 h-4" />
                             API Key Baru — salin sekarang (hanya tampil sekali)
@@ -229,7 +229,7 @@ export default function Settings() {
                 </div>
 
                 {/* Actions */}
-                <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex items-center justify-between">
+                <div className="px-6 py-4 bg-gray-50 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3">
                   {saved ? (
                     <div className="flex items-center gap-2" style={{ color: '#27b446' }}>
                       <CheckCircle className="w-5 h-5" />

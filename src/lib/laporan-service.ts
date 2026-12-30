@@ -5,9 +5,14 @@ import type { RowDataPacket } from "mysql2/promise";
 import type {
   LaporanCashRow,
   LaporanDTO,
+  LaporanHutangRow,
   LaporanKonsinyasiRow,
+  LaporanModalAwalRow,
+  LaporanParamsInput,
   LaporanPembelianRow,
+  LaporanPengeluaranRow,
   LaporanPenjualanRow,
+  LaporanPiutangRow,
   LaporanSummary,
   LaporanTipe,
 } from "@/lib/laporan-types";
@@ -47,13 +52,158 @@ interface KonsinyasiRow2 extends RowDataPacket {
   total_dikembalikan: string | number;
 }
 
+interface PengeluaranRow2 extends RowDataPacket {
+  no_pengeluaran: string;
+  /** DATE → "YYYY-MM-DD" via DATE_FORMAT (zonanya murni tanggal kalender). */
+  tanggal: string;
+  keterangan: string;
+  jumlah: string | number;
+}
+
+interface ModalAwalRow2 extends RowDataPacket {
+  /** DATE → "YYYY-MM-DD" via DATE_FORMAT (murni tanggal kalender). */
+  tanggal: string;
+  keterangan: string | null;
+  jumlah: string | number;
+}
+
+interface HutangRow2 extends RowDataPacket {
+  no_pembelian: string;
+  tanggal: Date | string;
+  supplier_nama: string;
+  /** DATE → "YYYY-MM-DD" atau null (pembelian lama/kredit tanpa jatuh tempo). */
+  jatuh_tempo: string | null;
+  ppn: string | number;
+  subtotal_total: string | number;
+  biaya_repack: string | number;
+  total_dibayar: string | number;
+}
+
+interface PiutangRow2 extends RowDataPacket {
+  no_pesanan: string;
+  created_at: Date | string;
+  nama_pelanggan: string | null;
+  total: string | number;
+  total_dibayar: string | number;
+}
+
 const iso = (v: Date | string) => (v instanceof Date ? v.toISOString() : new Date(v).toISOString());
 
-export function parseLaporanParams(q: URLSearchParams) {
-  const tipe = (q.get("tipe") ?? "daily") as LaporanTipe;
-  const dateFrom = q.get("dateFrom") ?? "";
-  const dateTo = q.get("dateTo") ?? "";
-  return { tipe, dateFrom, dateTo };
+// ---------------------------------------------------------------------------
+// Fungsi murni posisi aset (tanpa DB — diuji langsung)
+// ---------------------------------------------------------------------------
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Awal waktu untuk perhitungan kumulatif (posisi berjalan s.d. akhir periode). */
+const AWAL_WAKTU = "1970-01-01 00:00:00";
+
+/**
+ * Aset = Modal Awal + Pemasukan (kumulatif) − Pengeluaran (kumulatif).
+ * Hutang & piutang sengaja TIDAK masuk rumus ini: pembelian tempo sudah
+ * terhitung pada Pengeluaran dan penjualan kredit sudah terhitung pada
+ * Pemasukan, jadi menambah/mengurangi aset dengan sisa hutang/piutang akan
+ * double counting (laporan jadi tidak valid).
+ */
+export function hitungAset(input: {
+  modalAwal: number;
+  pemasukanKumulatif: number;
+  pengeluaranKumulatif: number;
+}): number {
+  return round2(input.modalAwal + input.pemasukanKumulatif - input.pengeluaranKumulatif);
+}
+
+/**
+ * Grand total pembelian (PO) — definisi SAMA dgn `computeRingkasan` di
+ * pembelian-service: subtotal item + biaya bahan repack, lalu + PPN.
+ */
+export function hitungGrandTotalPembelian(input: { subtotal: number; biayaRepack: number; ppn: number }): number {
+  const totalPembelian = round2(input.subtotal + input.biayaRepack);
+  const totalPpn = round2((totalPembelian * input.ppn) / 100);
+  return round2(totalPembelian + totalPpn);
+}
+
+/** Sisa hutang/piutang dari agregat: total − yang sudah dibayar. */
+export function hitungSisaHutangPiutang(total: number, totalDibayar: number): number {
+  return round2(total - totalDibayar);
+}
+
+/**
+ * Susun bagian "Posisi Aset" pada ringkasan dari angka kumulatif + baris
+ * hutang/piutang (yang sudah difilter sisa > 0). Murni — tanpa DB.
+ * `totalHutang`/`totalPiutang` dijumlah dari sisa baris dan TIDAK mengubah
+ * `aset` (anti double counting).
+ */
+export function hitungPosisiAset(input: {
+  modalAwal: number;
+  pemasukanKumulatif: number;
+  pengeluaranKumulatif: number;
+  hutang: Array<{ sisaHutang: number }>;
+  piutang: Array<{ sisaPiutang: number }>;
+}): {
+  totalModalAwal: number;
+  totalPemasukanKumulatif: number;
+  totalPengeluaranKumulatif: number;
+  aset: number;
+  totalHutang: number;
+  totalPiutang: number;
+} {
+  const totalHutang = round2(input.hutang.reduce((s, r) => s + r.sisaHutang, 0));
+  const totalPiutang = round2(input.piutang.reduce((s, r) => s + r.sisaPiutang, 0));
+  return {
+    totalModalAwal: round2(input.modalAwal),
+    totalPemasukanKumulatif: round2(input.pemasukanKumulatif),
+    totalPengeluaranKumulatif: round2(input.pengeluaranKumulatif),
+    aset: hitungAset(input),
+    totalHutang,
+    totalPiutang,
+  };
+}
+
+const TIPE_LAPORAN: readonly LaporanTipe[] = ["daily", "monthly", "yearly", "custom"];
+
+/** "YYYY-MM-DD" / "YYYY-MM" / "YYYY" yang benar-benar tanggal kalender sah. */
+export function isValidTanggalLaporan(value: string): boolean {
+  const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(value);
+  if (!m) return false;
+  const y = Number(m[1]);
+  if (y < 1000 || y > 9999) return false;
+  if (!m[2]) return true; // "YYYY"
+  const mo = Number(m[2]);
+  if (mo < 1 || mo > 12) return false;
+  if (!m[3]) return true; // "YYYY-MM"
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+/** Hasil parse parameter laporan — tidak valid → { ok:false, message } (route → 422). */
+export type LaporanParamsResult =
+  | { ok: true; params: LaporanParamsInput }
+  | { ok: false; message: string };
+
+/**
+ * Parse `?tipe=daily|monthly|yearly|custom&dateFrom=&dateTo=`.
+ * Tanpa `tipe` → default "daily" (perilaku lama). `tipe` di luar daftar atau
+ * tanggal yang tidak sah → error 422 (dulu diam-diam 200 dengan fallback,
+ * menutupi salah ketik pemanggil). Tanggal terbalik (dateTo < dateFrom) tetap
+ * diterima seperti dulu — rentangnya kosong, bukan input tidak valid.
+ */
+export function parseLaporanParams(q: URLSearchParams): LaporanParamsResult {
+  const rawTipe = q.get("tipe");
+  const tipe = (rawTipe == null ? "daily" : rawTipe.trim()) as LaporanTipe;
+  if (!TIPE_LAPORAN.includes(tipe)) {
+    return { ok: false, message: "Tipe laporan harus daily, monthly, yearly, atau custom." };
+  }
+  const dateFrom = (q.get("dateFrom") ?? "").trim();
+  const dateTo = (q.get("dateTo") ?? "").trim();
+  if (dateFrom !== "" && !isValidTanggalLaporan(dateFrom)) {
+    return { ok: false, message: "Tanggal laporan tidak valid." };
+  }
+  if (dateTo !== "" && !isValidTanggalLaporan(dateTo)) {
+    return { ok: false, message: "Tanggal laporan tidak valid." };
+  }
+  return { ok: true, params: { tipe, dateFrom, dateTo } };
 }
 
 /** Offset WIB tetap (UTC+7). */
@@ -70,7 +220,7 @@ function fmtDt(d: Date): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
-function resolveRange(params: ReturnType<typeof parseLaporanParams>, now = new Date()) {
+function resolveRange(params: LaporanParamsInput, now = new Date()) {
   // Wall-clock "hari ini" menurut WIB (bukan UTC server).
   const wibNow = new Date(now.getTime() + WIB_OFFSET_MS);
   const todayY = wibNow.getUTCFullYear();
@@ -176,13 +326,135 @@ async function queryKonsinyasi(from: string, to: string): Promise<KonsinyasiRow2
   return rows;
 }
 
+/**
+ * Pengeluaran pribadi toko (prive) dari fitur Pengeluaran pada rentang — ikut
+ * hitungan Laporan (Tarik Tunai TIDAK ikut). Kolom `tanggal` bertipe DATE;
+ * rentangnya memakai batas hari WIB yang sama dengan seksi lain (midnight
+ * tanggal kalender selalu berada di dalam hari WIB-nya sendiri), sehingga
+ * hasilnya konsisten dengan seksi penjualan/pembelian/konsinyasi.
+ */
+async function queryPengeluaran(from: string, to: string): Promise<PengeluaranRow2[]> {
+  const { rows } = await query<PengeluaranRow2[]>(
+    `SELECT e.no_pengeluaran, DATE_FORMAT(e.tanggal, '%Y-%m-%d') AS tanggal,
+            e.keterangan, e.jumlah
+     FROM pengeluaran e
+     WHERE e.tanggal >= ? AND e.tanggal <= ?
+     ORDER BY e.tanggal ASC, e.id ASC`,
+    [from, to],
+  );
+  return rows;
+}
+
+/**
+ * Semua entri modal awal s.d. akhir periode (kumulatif). Kolom `tanggal`
+ * bertipe DATE — batas atas memakai `toStr` yang sama dengan `queryPengeluaran`
+ * (midnight tanggal kalender selalu berada di dalam hari WIB-nya sendiri).
+ */
+async function queryModalAwal(to: string): Promise<ModalAwalRow2[]> {
+  const { rows } = await query<ModalAwalRow2[]>(
+    `SELECT DATE_FORMAT(m.tanggal, '%Y-%m-%d') AS tanggal, m.keterangan, m.jumlah
+     FROM modal_awal m
+     WHERE m.tanggal <= ?
+     ORDER BY m.tanggal ASC, m.id ASC`,
+    [to],
+  );
+  return rows;
+}
+
+/**
+ * Pembelian Kredit (tempo) s.d. akhir periode beserta agregat angsuran dari
+ * `pembelian_bayar`. Sisa hutang dihitung di JS lewat fungsi murni
+ * (`hitungGrandTotalPembelian` + `hitungSisaHutangPiutang`) supaya definisinya
+ * sama dgn layar Hutang dan bisa diuji tanpa DB.
+ */
+async function queryHutang(to: string): Promise<HutangRow2[]> {
+  const { rows } = await query<HutangRow2[]>(
+    `SELECT pb.no_pembelian, pb.tanggal, s.nama AS supplier_nama,
+            DATE_FORMAT(pb.jatuh_tempo, '%Y-%m-%d') AS jatuh_tempo, pb.ppn,
+            (SELECT COALESCE(SUM(pi.subtotal),0) FROM pembelian_item pi WHERE pi.pembelian_id = pb.id) AS subtotal_total,
+            (SELECT COALESCE(SUM(b.biaya),0) FROM pembelian_item_bahan b
+               JOIN pembelian_item pi ON pi.id = b.pembelian_item_id
+              WHERE pi.pembelian_id = pb.id) AS biaya_repack,
+            COALESCE((SELECT SUM(x.jumlah) FROM pembelian_bayar x WHERE x.pembelian_id = pb.id), 0) AS total_dibayar
+     FROM pembelian pb
+     LEFT JOIN supplier s ON s.id = pb.supplier_id
+     WHERE pb.metode_bayar = 'Kredit' AND pb.tanggal <= ?
+     ORDER BY pb.tanggal ASC, pb.id ASC`,
+    [to],
+  );
+  return rows;
+}
+
+/**
+ * Penjualan Kredit (metode_bayar LIKE 'Kredit%') s.d. akhir periode beserta
+ * agregat angsuran dari `kredit_pembayaran` — definisi sisa sama dgn
+ * `listKredit` di pesanan-service.
+ */
+async function queryPiutang(to: string): Promise<PiutangRow2[]> {
+  const { rows } = await query<PiutangRow2[]>(
+    `SELECT p.no_pesanan, p.created_at, pg.nama AS nama_pelanggan, p.total,
+            COALESCE((SELECT SUM(k.jumlah) FROM kredit_pembayaran k WHERE k.pesanan_id = p.id), 0) AS total_dibayar
+     FROM pesanan p
+     LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
+     WHERE p.metode_bayar LIKE 'Kredit%' AND p.status <> 'Dibatalkan' AND p.created_at <= ?
+     ORDER BY p.created_at ASC, p.id ASC`,
+    [to],
+  );
+  return rows;
+}
+
+/** Pemetaan baris pembelian (rumus existing — dipakai periode DAN kumulatif). */
+function toPembelianRow(pb: PembelianRow2): LaporanPembelianRow {
+  const subtotalItems = Number(pb.subtotal_total);
+  const biayaRepack = Number(pb.biaya_repack ?? 0);
+  const totalPembelian = Math.round((subtotalItems + biayaRepack) * 100) / 100;
+  const ppn = Number(pb.ppn);
+  const grandTotal = totalPembelian + Math.round(totalPembelian * ppn) / 100;
+  return {
+    noPembelian: pb.no_pembelian,
+    tanggal: iso(pb.tanggal),
+    supplier: pb.supplier_nama ?? "",
+    totalPembelian,
+    biayaRepack,
+    ppn,
+    grandTotal,
+    estimasiLaba: Number(pb.estimasi_laba ?? 0),
+  };
+}
+
+/** Pemetaan baris konsinyasi (rumus existing — dipakai periode DAN kumulatif). */
+function toKonsinyasiRow(k: KonsinyasiRow2): LaporanKonsinyasiRow {
+  return {
+    noKonsinyasi: k.no_konsinyasi,
+    tanggal: iso(k.tanggal),
+    supplier: k.supplier_nama ?? "",
+    totalNilaiKonsinyasi: Number(k.total_nilai),
+    totalDibayar: Number(k.total_dibayar),
+    totalDikembalikan: Number(k.total_dikembalikan),
+  };
+}
+
 /** Generate laporan real-time untuk periode tertentu. */
-export async function generateLaporan(params: ReturnType<typeof parseLaporanParams>): Promise<LaporanDTO> {
+export async function generateLaporan(params: LaporanParamsInput): Promise<LaporanDTO> {
   const { from, to, fromStr, toStr } = resolveRange(params);
-  const [pesananRows, pembelianRows, konsinyasiRows] = await Promise.all([
+  const [pesananRows, pembelianRows, konsinyasiRows, pengeluaranRows] = await Promise.all([
     queryPesanan(fromStr, toStr),
     queryPembelian(fromStr, toStr),
     queryKonsinyasi(fromStr, toStr),
+    queryPengeluaran(fromStr, toStr),
+  ]);
+  // Posisi aset: kumulatif dari awal waktu s.d. akhir periode + hutang/piutang/modal awal.
+  const [
+    pesananKumulatif, pembelianKumulatif, konsinyasiKumulatif, pengeluaranKumulatif,
+    modalAwalRows, hutangRows, piutangRows,
+  ] = await Promise.all([
+    queryPesanan(AWAL_WAKTU, toStr),
+    queryPembelian(AWAL_WAKTU, toStr),
+    queryKonsinyasi(AWAL_WAKTU, toStr),
+    queryPengeluaran(AWAL_WAKTU, toStr),
+    queryModalAwal(toStr),
+    queryHutang(toStr),
+    queryPiutang(toStr),
   ]);
 
   // Rincian penjualan (per pesanan).
@@ -200,33 +472,60 @@ export async function generateLaporan(params: ReturnType<typeof parseLaporanPara
   }));
 
   // Rincian pembelian.
-  const pembelian: LaporanPembelianRow[] = pembelianRows.map((pb) => {
-    const subtotalItems = Number(pb.subtotal_total);
-    const biayaRepack = Number(pb.biaya_repack ?? 0);
-    const totalPembelian = Math.round((subtotalItems + biayaRepack) * 100) / 100;
-    const ppn = Number(pb.ppn);
-    const grandTotal = totalPembelian + Math.round(totalPembelian * ppn) / 100;
-    return {
-      noPembelian: pb.no_pembelian,
-      tanggal: iso(pb.tanggal),
-      supplier: pb.supplier_nama ?? "",
-      totalPembelian,
-      biayaRepack,
-      ppn,
-      grandTotal,
-      estimasiLaba: Number(pb.estimasi_laba ?? 0),
-    };
-  });
+  const pembelian: LaporanPembelianRow[] = pembelianRows.map(toPembelianRow);
 
   // Rincian konsinyasi.
-  const konsinyasi: LaporanKonsinyasiRow[] = konsinyasiRows.map((k) => ({
-    noKonsinyasi: k.no_konsinyasi,
-    tanggal: iso(k.tanggal),
-    supplier: k.supplier_nama ?? "",
-    totalNilaiKonsinyasi: Number(k.total_nilai),
-    totalDibayar: Number(k.total_dibayar),
-    totalDikembalikan: Number(k.total_dikembalikan),
+  const konsinyasi: LaporanKonsinyasiRow[] = konsinyasiRows.map(toKonsinyasiRow);
+
+  // Rincian pengeluaran pribadi toko (prive).
+  const pengeluaran: LaporanPengeluaranRow[] = pengeluaranRows.map((e) => ({
+    noPengeluaran: e.no_pengeluaran,
+    tanggal: e.tanggal,
+    keterangan: e.keterangan,
+    jumlah: Number(e.jumlah),
   }));
+
+  // Rincian posisi aset (kumulatif s.d. akhir periode — bukan per segmen).
+  const modalAwal: LaporanModalAwalRow[] = modalAwalRows.map((m) => ({
+    tanggal: m.tanggal,
+    keterangan: m.keterangan ?? null,
+    jumlah: Number(m.jumlah),
+  }));
+  const hutang: LaporanHutangRow[] = hutangRows
+    .map((pb) => {
+      // Grand total mengikuti definisi `computeRingkasan` pembelian-service
+      // (sama dgn layar Hutang): subtotal item + biaya repack + PPN.
+      const grandTotal = hitungGrandTotalPembelian({
+        subtotal: Number(pb.subtotal_total),
+        biayaRepack: Number(pb.biaya_repack ?? 0),
+        ppn: Number(pb.ppn),
+      });
+      const totalDibayar = Number(pb.total_dibayar ?? 0);
+      return {
+        noPembelian: pb.no_pembelian,
+        tanggal: iso(pb.tanggal),
+        supplier: pb.supplier_nama ?? "",
+        jatuhTempo: pb.jatuh_tempo ?? null,
+        grandTotal,
+        totalDibayar,
+        sisaHutang: hitungSisaHutangPiutang(grandTotal, totalDibayar),
+      };
+    })
+    .filter((r) => r.sisaHutang > 0);
+  const piutang: LaporanPiutangRow[] = piutangRows
+    .map((p) => {
+      const total = Number(p.total);
+      const totalDibayar = Number(p.total_dibayar ?? 0);
+      return {
+        noPesanan: p.no_pesanan,
+        tanggal: iso(p.created_at),
+        pelanggan: p.nama_pelanggan,
+        total,
+        totalDibayar,
+        sisaPiutang: hitungSisaHutangPiutang(total, totalDibayar),
+      };
+    })
+    .filter((r) => r.sisaPiutang > 0);
 
   // Cash flow dari pesanan (cash_in & cash_out opsional).
   const cashFlow: LaporanCashRow[] = [];
@@ -245,6 +544,30 @@ export async function generateLaporan(params: ReturnType<typeof parseLaporanPara
   const totalPembelian = pembelian.reduce((s, pb) => s + pb.grandTotal, 0);
   const totalKonsinyasiDibayar = konsinyasi.reduce((s, k) => s + k.totalDibayar, 0);
   const totalCashOut = pesananRows.reduce((s, p) => s + (p.cash_out == null ? 0 : Number(p.cash_out)), 0);
+  const totalPengeluaranPrive = pengeluaran.reduce((s, e) => s + e.jumlah, 0);
+
+  // Kumulatif s.d. akhir periode — rumus SAMA dgn summary periode di atas
+  // (termasuk retur yg memotong penjualan), tapi rentangnya dari awal waktu.
+  // Penjualan kredit ikut Pemasukan & pembelian tempo ikut Pengeluaran, maka
+  // hutang/piutang TIDAK dihitung ulang di sini (lihat `hitungAset`).
+  const totalPemasukanKumulatif = round2(
+    pesananKumulatif.reduce((s, p) => s + (Number(p.total) - Number(p.nilai_retur ?? 0)), 0) +
+    pesananKumulatif.reduce((s, p) => s + (p.cash_in == null ? 0 : Number(p.cash_in)), 0),
+  );
+  const totalPembelianKumulatif = pembelianKumulatif.map(toPembelianRow).reduce((s, pb) => s + pb.grandTotal, 0);
+  const totalKonsinyasiDibayarKumulatif = konsinyasiKumulatif.map(toKonsinyasiRow).reduce((s, k) => s + k.totalDibayar, 0);
+  const totalCashOutKumulatif = pesananKumulatif.reduce((s, p) => s + (p.cash_out == null ? 0 : Number(p.cash_out)), 0);
+  const totalPengeluaranPriveKumulatif = pengeluaranKumulatif.reduce((s, e) => s + Number(e.jumlah), 0);
+  const totalPengeluaranKumulatif = round2(
+    totalPembelianKumulatif + totalKonsinyasiDibayarKumulatif + totalCashOutKumulatif + totalPengeluaranPriveKumulatif,
+  );
+  const posisi = hitungPosisiAset({
+    modalAwal: modalAwal.reduce((s, m) => s + m.jumlah, 0),
+    pemasukanKumulatif: totalPemasukanKumulatif,
+    pengeluaranKumulatif: totalPengeluaranKumulatif,
+    hutang,
+    piutang,
+  });
 
   const summary: LaporanSummary = {
     totalPenjualanOffline: Math.round(totalOffline * 100) / 100,
@@ -255,13 +578,19 @@ export async function generateLaporan(params: ReturnType<typeof parseLaporanPara
     totalPembelian: Math.round(totalPembelian * 100) / 100,
     totalKonsinyasiDibayar: Math.round(totalKonsinyasiDibayar * 100) / 100,
     totalCashOut: Math.round(totalCashOut * 100) / 100,
-    totalPengeluaran: Math.round((totalPembelian + totalKonsinyasiDibayar + totalCashOut) * 100) / 100,
+    totalPengeluaran: Math.round((totalPembelian + totalKonsinyasiDibayar + totalCashOut + totalPengeluaranPrive) * 100) / 100,
     labaBersih: 0,
     jumlahTransaksi: pesananRows.length,
+    ...posisi,
   };
   summary.labaBersih = Math.round((summary.totalPemasukan - summary.totalPengeluaran) * 100) / 100;
 
-  const dataKosong = penjualan.length === 0 && pembelian.length === 0 && konsinyasi.length === 0;
+  // Posisi aset ikut menentukan: periode tanpa transaksi tetap menampilkan
+  // laporan bila ada modal awal/hutang/piutang (pemantauan aset tidak boleh
+  // disembunyikan hanya karena periodenya sepi).
+  const dataKosong =
+    penjualan.length === 0 && pembelian.length === 0 && konsinyasi.length === 0 && pengeluaran.length === 0 &&
+    modalAwal.length === 0 && hutang.length === 0 && piutang.length === 0;
 
   const now = new Date();
   const id = `LAP-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
@@ -274,6 +603,6 @@ export async function generateLaporan(params: ReturnType<typeof parseLaporanPara
     periodeAkhir: to.toISOString(),
     summary,
     dataKosong,
-    rincian: { penjualan, pembelian, konsinyasi, cashFlow },
+    rincian: { penjualan, pembelian, konsinyasi, cashFlow, pengeluaran, modalAwal, hutang, piutang },
   };
 }

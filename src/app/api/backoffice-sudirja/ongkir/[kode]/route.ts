@@ -1,19 +1,34 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { deleteOngkir, getOngkirByKode, kecamatanExists, updateOngkir, validateUpdate } from "@/lib/ongkir-service";
 
 type Ctx = { params: Promise<{ kode: string }> };
 
+/** Ambil kode dari params; kosong/terlalu panjang → 422 "Kode ongkir tidak valid." */
+async function kodeOngkir(ctx: Ctx): Promise<{ kode: string } | { error: ReturnType<typeof fail> }> {
+  const kode = (await ctx.params).kode.trim();
+  if (!kode || kode.length > 50) {
+    return { error: fail(422, "VALIDATION_ERROR", "Kode ongkir tidak valid.") };
+  }
+  return { kode };
+}
+
 export async function GET(_r: NextRequest, ctx: Ctx) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  const { kode } = await ctx.params;
+  const tolak = await tolakTanpaIzin(["pemetaan","pelanggan"]);
+  if (tolak) return tolak;
+  const hasil = await kodeOngkir(ctx);
+  if ("error" in hasil) return hasil.error;
+  const kode = hasil.kode;
   const item = await getOngkirByKode(kode);
   return item ? ok(item) : fail(404, "NOT_FOUND", "Data ongkir tidak ditemukan.");
 }
 
 export async function PATCH(request: NextRequest, ctx: Ctx) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  const { kode } = await ctx.params;
+  const tolak = await tolakTanpaIzin(["pemetaan","pelanggan"]);
+  if (tolak) return tolak;
+  const hasil = await kodeOngkir(ctx);
+  if ("error" in hasil) return hasil.error;
+  const kode = hasil.kode;
   let body: unknown;
   try {
     body = await request.json();
@@ -37,8 +52,10 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
 }
 
 export async function DELETE(_r: NextRequest, ctx: Ctx) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  const { kode } = await ctx.params;
-  const deleted = await deleteOngkir(kode);
+  const tolak = await tolakTanpaIzin(["pemetaan","pelanggan"]);
+  if (tolak) return tolak;
+  const hasil = await kodeOngkir(ctx);
+  if ("error" in hasil) return hasil.error;
+  const deleted = await deleteOngkir(hasil.kode);
   return deleted ? ok({ message: "Data ongkir berhasil dihapus." }) : fail(404, "NOT_FOUND", "Data ongkir tidak ditemukan.");
 }

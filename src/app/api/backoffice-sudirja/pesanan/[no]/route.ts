@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, isPosRequest } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, isPosRequest, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
 import { getPesananByNo, updatePengirimanPesanan } from "@/lib/pesanan-service";
 import type { StatusPengiriman } from "@/lib/pesanan-types";
 
@@ -11,6 +11,8 @@ const VALID_STATUS_PENGIRIMAN: StatusPengiriman[] = ["Menunggu Kurir", "Diantar"
 export async function GET(_request: NextRequest, ctx: Ctx) {
   const admin = await requireAdmin();
   if (!admin && !(await isPosRequest())) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  const tolakNo = await tolakTanpaIzinAtauPosKey(_request, ["pesanan","commerce"]);
+  if (tolakNo) return tolakNo;
   const { no } = await ctx.params;
   try {
     const pesanan = await getPesananByNo(no);
@@ -27,6 +29,8 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
  * Body: { kurirId?: number|null, statusPengiriman?: "Menunggu Kurir"|"Diantar"|"Selesai" }
  */
 export async function PATCH(request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["pesanan","commerce"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { no } = await ctx.params;

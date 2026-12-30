@@ -103,8 +103,8 @@ function PelangganForm({ title, subtitle, value, onChange, onSubmit, onClose, bu
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-4">
-            <label className="col-span-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <label className="sm:col-span-2">
               <span className="block mb-1 text-sm" style={{ color: '#000000' }}>Nama Pelanggan *</span>
               <input value={value.nama} onChange={(e) => set("nama", e.target.value)}
                 placeholder="cth: Ahmad Hidayat"
@@ -125,7 +125,7 @@ function PelangganForm({ title, subtitle, value, onChange, onSubmit, onClose, bu
                 className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
                 style={focusRingStyle} />
             </label>
-            <label className="col-span-2">
+            <label className="sm:col-span-2">
               <span className="block mb-1 text-sm" style={{ color: '#000000' }}>Alamat</span>
               <textarea value={value.alamat ?? ""} onChange={(e) => set("alamat", e.target.value)} rows={2}
                 placeholder="cth: Jl. Merdeka No. 123, RT 01/RW 05"
@@ -156,7 +156,7 @@ function PelangganForm({ title, subtitle, value, onChange, onSubmit, onClose, bu
                 {value.isMember ? "Member" : "Reguler"}
               </button>
             </label>
-            <label className="col-span-2">
+            <label className="sm:col-span-2">
               <span className="block mb-1 text-sm" style={{ color: '#000000' }}>Status</span>
               <button type="button" onClick={() => set("isActive", !value.isActive)}
                 className="w-full px-4 py-2 rounded-lg border-2 transition-colors flex items-center justify-center gap-2"
@@ -218,9 +218,9 @@ function DetailModal({ pelanggan, onClose, onEdit, onToggleMember, busy }: Detai
       <div className="overflow-y-auto flex-1 min-h-0 px-6 py-4">
         {/* Informasi Pelanggan */}
         <div className="mb-6">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <h3 style={{ color: '#000000' }}>Informasi Pelanggan</h3>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button onClick={() => onEdit(pelanggan)}
                 className="flex items-center gap-2 px-4 py-2 rounded-lg border transition-colors hover:bg-gray-50"
                 style={{ borderColor: '#27b446', color: '#27b446' }}>
@@ -245,7 +245,7 @@ function DetailModal({ pelanggan, onClose, onEdit, onToggleMember, busy }: Detai
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
             <div className="space-y-4">
               <div>
                 <div className="flex items-center gap-2 mb-1">
@@ -328,7 +328,7 @@ function DetailModal({ pelanggan, onClose, onEdit, onToggleMember, busy }: Detai
             <ShoppingBag className="w-5 h-5" style={{ color: '#27b446' }} />
             <h3 style={{ color: '#000000' }}>Statistik Pembelian</h3>
           </div>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
               <p className="text-sm mb-1" style={{ color: '#1a0408', opacity: 0.6 }}>Total Transaksi</p>
               <p className="text-2xl" style={{ color: '#27b446' }}>{pelanggan.totalTransaksi ?? 0}</p>
@@ -378,7 +378,7 @@ function BulkDeleteConfirmModal({ count, busy, onClose, onConfirm }: BulkDeleteC
         </p>
         <p className="text-sm mt-2" style={{ color: '#1a0408', opacity: 0.6 }}>Tindakan ini tidak dapat dibatalkan.</p>
       </div>
-      <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+      <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
         <button onClick={onClose}
           className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
           style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -627,13 +627,13 @@ export default function Pelanggan() {
   const selectedMixed = selectedList.length > 0 && !selectedAllMember && !selectedAllReguler;
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="pelanggan" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Pelanggan</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -641,7 +641,7 @@ export default function Pelanggan() {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <button onClick={() => void exportData()}
                 className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
                 style={{ borderColor: '#27b446', color: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}
@@ -688,9 +688,9 @@ export default function Pelanggan() {
         </div>
 
         {/* Filter Section */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
-          <div className="flex items-center gap-4">
-            <div className="flex-1 relative">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex-1 min-w-[220px] relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
               <input type="text" placeholder="Cari kode, nama, telepon, atau email..." value={search}
                 onChange={(e) => { setSearch(e.target.value); setPage(1); }}
@@ -708,7 +708,7 @@ export default function Pelanggan() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto p-8">
+        <div className="flex-1 overflow-auto p-4 md:p-8">
           {error && (
             <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
@@ -717,7 +717,7 @@ export default function Pelanggan() {
 
           {/* Bulk action bar */}
           {selected.size > 0 && (
-            <div className="flex items-center gap-3 mb-4 px-4 py-3 rounded-lg border-2" style={{ borderColor: '#e40b18', backgroundColor: 'rgba(228,11,24,0.04)' }}>
+            <div className="flex flex-wrap items-center gap-3 mb-4 px-4 py-3 rounded-lg border-2" style={{ borderColor: '#e40b18', backgroundColor: 'rgba(228,11,24,0.04)' }}>
               <span className="text-sm" style={{ color: '#1a0408' }}>
                 {selected.size} pelanggan dipilih
               </span>
@@ -759,7 +759,7 @@ export default function Pelanggan() {
             ) : items.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[900px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-center" style={{ width: '50px' }}>
@@ -854,7 +854,7 @@ export default function Pelanggan() {
                 </div>
 
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
@@ -958,7 +958,7 @@ export default function Pelanggan() {
             </p>
             <p className="text-sm mt-2" style={{ color: '#1a0408', opacity: 0.6 }}>Tindakan ini tidak dapat dibatalkan.</p>
           </div>
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
             <button onClick={() => setDeleting(null)} className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>Batal</button>
             <button onClick={() => void confirmDelete()} disabled={busy}

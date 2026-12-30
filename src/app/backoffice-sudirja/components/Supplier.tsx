@@ -114,7 +114,7 @@ function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, bus
                   <textarea value={value.alamat ?? ""} onChange={(e) => set("alamat", e.target.value)}
                     placeholder="Jl. ..." rows={2} className={areaCls} style={inputStyle} />
                 </FormField>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <FormField label="Kota">
                     <input value={value.kota ?? ""} onChange={(e) => set("kota", e.target.value)}
                       placeholder="Nama kota" className={iCls} style={inputStyle} />
@@ -124,7 +124,7 @@ function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, bus
                       placeholder="12345" className={monoCls} style={inputStyle} />
                   </FormField>
                 </div>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <FormField label="Provinsi">
                     <input value={value.provinsi ?? ""} onChange={(e) => set("provinsi", e.target.value)}
                       placeholder="Nama provinsi" className={iCls} style={inputStyle} />
@@ -140,7 +140,7 @@ function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, bus
             {/* Kontak */}
             <div className="border-t border-gray-100 pt-4">
               <SectionTitle>Kontak</SectionTitle>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <FormField label="Telepon">
                   <input value={value.telepon ?? ""} onChange={(e) => set("telepon", e.target.value)}
                     placeholder="021-xxxxxxx" className={monoCls} style={inputStyle} />
@@ -163,7 +163,7 @@ function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, bus
             {/* Informasi Rekening */}
             <div className="border-t border-gray-100 pt-4">
               <SectionTitle>Informasi Rekening</SectionTitle>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <FormField label="Bank">
                   <div className="relative">
                     <select value={value.bank ?? ""} onChange={(e) => set("bank", e.target.value)}
@@ -181,7 +181,7 @@ function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, bus
                   <input value={value.norek ?? ""} onChange={(e) => set("norek", e.target.value)}
                     placeholder="Nomor rekening" className={monoCls} style={inputStyle} />
                 </FormField>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <FormField label="Atas Nama">
                     <input value={value.atasnama ?? ""} onChange={(e) => set("atasnama", e.target.value)}
                       placeholder="Sesuai buku rekening" className={iCls} style={inputStyle} />
@@ -223,7 +223,7 @@ function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, bus
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3 flex-shrink-0">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3 flex-shrink-0">
           <button type="button" onClick={onClose}
             className="flex-1 py-3 rounded-lg border-2 hover:bg-red-50 transition-colors"
             style={{ borderColor: '#e40b18', color: '#e40b18' }}>
@@ -510,13 +510,13 @@ export default function Supplier() {
   const ringStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' } as any;
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="supplier" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="bg-white border-b border-gray-200 px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 className="text-2xl mb-1" style={{ color: '#000000' }}>Supplier</h1>
               <p style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -525,7 +525,7 @@ export default function Supplier() {
             </div>
 
             {selected.size > 0 ? (
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 <span style={{ color: '#1a0408' }}>{selected.size} supplier dipilih</span>
                 <button onClick={() => void bulkSetActive(true)} disabled={busy}
                   className="px-4 py-2 rounded-lg text-white transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -570,9 +570,9 @@ export default function Supplier() {
         </div>
 
         {/* Search + aksi data */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex-1 relative">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex-1 min-w-[220px] relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
               <input type="text" placeholder="Cari berdasarkan ID, nama, kota, atau telepon..." value={search}
                 onChange={(e) => { setSearch(e.target.value); setPage(1); }}
@@ -604,7 +604,7 @@ export default function Supplier() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto p-8">
+        <div className="flex-1 overflow-auto p-4 md:p-8">
           {error && (
             <div className="mb-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
               <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {error}</p>
@@ -617,7 +617,7 @@ export default function Supplier() {
             ) : (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[900px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-center" style={{ width: '50px' }}>
@@ -737,7 +737,7 @@ export default function Supplier() {
 
                 {/* Pagination */}
                 {items.length > 0 && (
-                  <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                  <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                       <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                       <div className="relative">
@@ -835,7 +835,7 @@ export default function Supplier() {
               Data supplier yang sudah dihapus tidak dapat dikembalikan. Pertimbangkan untuk menonaktifkan jika supplier masih digunakan.
             </p>
           </div>
-          <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+          <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
             <button onClick={() => setDeleting(null)}
               className="flex-1 py-3 rounded-lg border-2 hover:bg-red-50 transition-colors"
               style={{ borderColor: '#e40b18', color: '#e40b18' }}>Batal</button>

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { validatePromoVoucher } from "@/lib/promo-service";
 
 /**
@@ -10,7 +10,8 @@ import { validatePromoVoucher } from "@/lib/promo-service";
  * Selalu mengembalikan 200 dengan { valid: boolean, message, promo? }.
  */
 export async function GET(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["promo","pesanan"]);
+  if (tolak) return tolak;
   const kode = request.nextUrl.searchParams.get("kode") ?? "";
   const subtotal = Number(request.nextUrl.searchParams.get("subtotal") ?? "0");
   if (!Number.isFinite(subtotal) || subtotal < 0) {

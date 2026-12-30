@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { generateLaporan, parseLaporanParams } from "@/lib/laporan-service";
 
 /**
@@ -7,10 +7,12 @@ import { generateLaporan, parseLaporanParams } from "@/lib/laporan-service";
  * Menghasilkan laporan keuangan real-time dari data transaksi.
  */
 export async function GET(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["laporan"]);
+  if (tolak) return tolak;
+  const parsed = parseLaporanParams(request.nextUrl.searchParams);
+  if (!parsed.ok) return fail(422, "VALIDATION_ERROR", parsed.message);
   try {
-    const params = parseLaporanParams(request.nextUrl.searchParams);
-    const report = await generateLaporan(params);
+    const report = await generateLaporan(parsed.params);
     return ok(report);
   } catch (e) {
     console.error("[laporan/generate]", e);

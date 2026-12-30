@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import {
   getProdukBySku,
   getProdukSatuanByProdukId,
@@ -17,6 +17,8 @@ import type { RowDataPacket } from "mysql2/promise";
 type Ctx = { params: Promise<{ sku: string }> };
 
 export async function GET(_request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { sku } = await ctx.params; // Next 16: params is async
@@ -32,6 +34,8 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
 }
 
 export async function PATCH(request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { sku } = await ctx.params;
@@ -136,6 +140,8 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
 }
 
 export async function DELETE(_request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { sku } = await ctx.params;

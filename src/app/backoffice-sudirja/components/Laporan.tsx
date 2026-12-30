@@ -5,7 +5,14 @@ import DatePicker from "./DatePicker";
 import Modal from "./Modal";
 import { ApiClientError } from "@/lib/api-client";
 import { generateLaporan } from "@/lib/laporan-api";
-import type { LaporanDTO, LaporanTipe } from "@/lib/laporan-types";
+import type {
+  LaporanDTO,
+  LaporanHutangRow,
+  LaporanModalAwalRow,
+  LaporanPengeluaranRow,
+  LaporanPiutangRow,
+  LaporanTipe,
+} from "@/lib/laporan-types";
 import { exportLaporanPdf } from "./laporan-pdf";
 import {
   eachMonthOfInterval, eachWeekOfInterval, endOfMonth, endOfWeek, format,
@@ -234,12 +241,12 @@ export default function Laporan() {
   const inputStyle = { color: INK, '--tw-ring-color': GREEN } as React.CSSProperties;
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="laporan" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
           <h1 style={{ color: '#000000' }}>Laporan</h1>
           <p className="mt-1" style={{ color: INK, opacity: 0.6 }}>
             Buat dan kelola laporan keuangan toko
@@ -247,7 +254,7 @@ export default function Laporan() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 md:px-8 py-6">
           <div className="space-y-6">
             {exportError && (
               <div className="p-3 rounded-lg text-sm" style={{ backgroundColor: '#fee2e2', color: '#991b1b' }}>
@@ -261,7 +268,7 @@ export default function Laporan() {
 
               <div className="mb-6">
                 <label className="block mb-3" style={{ color: '#000000' }}>Pilih Tipe Laporan</label>
-                <div className="grid grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {TYPE_TILES.map((t) => (
                     <button
                       key={t.key}
@@ -279,7 +286,7 @@ export default function Laporan() {
                 </div>
               </div>
 
-              <div className="flex items-end gap-2">
+              <div className="flex flex-wrap items-end gap-2">
                 {reportType === "daily" && (
                   <div className="flex-1 max-w-xs">
                     <label className="block mb-2" style={{ color: '#000000' }}>Pilih Tanggal</label>
@@ -296,7 +303,7 @@ export default function Laporan() {
                 )}
 
                 {reportType === "monthly" && (
-                  <div className="flex-1 grid grid-cols-2 gap-4 max-w-lg">
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-lg">
                     <div>
                       <label className="block mb-2" style={{ color: '#000000' }}>Pilih Bulan</label>
                       <div className="relative">
@@ -353,7 +360,7 @@ export default function Laporan() {
                 )}
 
                 {reportType === "custom" && (
-                  <div className="flex-1 grid grid-cols-2 gap-4 max-w-lg">
+                  <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-lg">
                     <div>
                       <label className="block mb-2" style={{ color: '#000000' }}>Dari Tanggal</label>
                       <div className="relative">
@@ -401,7 +408,7 @@ export default function Laporan() {
 
               {latest && (
                 <div className="mt-6 p-4 rounded-lg border-2" style={{ borderColor: GREEN, backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
-                  <div className="flex items-center justify-between mb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div>
                       <p style={{ color: '#000000' }}>Laporan berhasil dibuat!</p>
                       <p className="text-sm mt-1" style={{ color: INK, opacity: 0.6 }}>
@@ -418,7 +425,7 @@ export default function Laporan() {
                     </button>
                   </div>
 
-                  <div className="flex gap-3">
+                  <div className="flex flex-wrap gap-3">
                     <button
                       onClick={() => setViewing(latest)}
                       className="flex items-center gap-2 px-4 py-2 rounded-lg text-white transition-opacity hover:opacity-90"
@@ -465,7 +472,8 @@ export default function Laporan() {
                 </div>
               </div>
 
-              <table className="w-full">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] lg:min-w-0">
                 <thead style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                   <tr>
                     <th className="px-6 py-4 text-left">
@@ -536,9 +544,10 @@ export default function Laporan() {
                   )}
                 </tbody>
               </table>
+              </div>
 
               {filtered.length > 0 && (
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: INK, opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
@@ -658,6 +667,13 @@ function sliceRincian(rincian: LaporanDTO["rincian"], start: Date, end: Date): L
     pembelian: rincian.pembelian.filter((r) => inRange(r.tanggal)),
     konsinyasi: rincian.konsinyasi.filter((r) => inRange(r.tanggal)),
     cashFlow: rincian.cashFlow.filter((r) => inRange(r.tanggal)),
+    // Riwayat lama di localStorage bisa belum punya `pengeluaran`.
+    pengeluaran: (rincian.pengeluaran ?? []).filter((r) => inRange(r.tanggal)),
+    // Modal awal / hutang / piutang adalah POSISI KUMULATIF s.d. akhir periode —
+    // sengaja tidak dipotong per segmen (dan riwayat lama bisa belum memilikinya).
+    modalAwal: rincian.modalAwal ?? [],
+    hutang: rincian.hutang ?? [],
+    piutang: rincian.piutang ?? [],
   };
 }
 
@@ -686,7 +702,7 @@ function ViewReportModal({ report, onClose }: { report: LaporanDTO; onClose: () 
       <div className="flex-1 overflow-y-auto px-6 py-4">
         <div className="mb-6 p-6 rounded-lg border-2" style={{ borderColor: GREEN, backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
           <h3 className="mb-4" style={{ color: '#000000' }}>Ringkasan Total</h3>
-          <div className="grid grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             <div>
               <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Total Pendapatan</p>
               <p className="text-2xl" style={{ color: GREEN }}>{formatRp(summary.totalPemasukan)}</p>
@@ -703,6 +719,50 @@ function ViewReportModal({ report, onClose }: { report: LaporanDTO; onClose: () 
             </div>
           </div>
         </div>
+
+        {/* Posisi Aset — kumulatif s.d. akhir periode laporan (lihat keterangan anti double counting). */}
+        <div className="mb-6 p-6 rounded-lg border-2" style={{ borderColor: GREEN, backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+          <h3 className="mb-4" style={{ color: '#000000' }}>Posisi Aset</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div>
+              <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Modal Awal (kumulatif)</p>
+              <p className="text-2xl" style={{ color: GREEN }}>{formatRp(summary.totalModalAwal ?? 0)}</p>
+            </div>
+            <div>
+              <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Pemasukan (kumulatif s.d. akhir periode)</p>
+              <p className="text-2xl" style={{ color: GREEN }}>{formatRp(summary.totalPemasukanKumulatif ?? 0)}</p>
+            </div>
+            <div>
+              <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Pengeluaran (kumulatif s.d. akhir periode)</p>
+              <p className="text-2xl" style={{ color: RED }}>{formatRp(summary.totalPengeluaranKumulatif ?? 0)}</p>
+            </div>
+            <div>
+              <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Aset</p>
+              <p className="text-3xl" style={{ color: (summary.aset ?? 0) >= 0 ? GREEN : RED }}>
+                {formatRp(summary.aset ?? 0)}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Hutang (kewajiban)</p>
+              <p className="text-2xl" style={{ color: INK }}>{formatRp(summary.totalHutang ?? 0)}</p>
+              <p className="text-xs mt-1" style={{ color: INK, opacity: 0.6 }}>informasi posisi</p>
+            </div>
+            <div>
+              <p className="text-sm mb-1" style={{ color: INK, opacity: 0.6 }}>Piutang (tagihan)</p>
+              <p className="text-2xl" style={{ color: INK }}>{formatRp(summary.totalPiutang ?? 0)}</p>
+              <p className="text-xs mt-1" style={{ color: INK, opacity: 0.6 }}>informasi posisi</p>
+            </div>
+          </div>
+          <p className="text-sm mt-5 pt-4 border-t border-gray-200" style={{ color: INK, opacity: 0.7 }}>
+            Hutang berasal dari pembelian tempo yang sudah tercatat pada pos Pembelian, dan piutang berasal dari penjualan kredit yang sudah tercatat pada Pemasukan — keduanya ditampilkan sebagai informasi dan tidak dihitung ulang pada Aset.
+          </p>
+        </div>
+
+        <PosisiAsetSections
+          modalAwal={report.rincian.modalAwal ?? []}
+          hutang={report.rincian.hutang ?? []}
+          piutang={report.rincian.piutang ?? []}
+        />
 
         {report.tipe === "daily" ? (
           <RincianSections data={report.rincian} />
@@ -760,12 +820,14 @@ interface SectionHead {
 /** Mode ringkas (segmen minggu dalam laporan tahunan/custom) ala `compact` desain V3.1. */
 const CompactCtx = createContext(false);
 
-function Section({ title, color, total, head, rows }: {
+function Section({ title, color, total, head, rows, emptyText }: {
   title: string;
   color: string;
   total?: string;
   head: SectionHead[];
   rows: React.ReactNode[][];
+  /** Teks saat tabel kosong (default "Tidak ada data"). */
+  emptyText?: string;
 }) {
   const compact = useContext(CompactCtx);
   return (
@@ -775,7 +837,8 @@ function Section({ title, color, total, head, rows }: {
         {total != null && <p className={compact ? "text-sm" : ""} style={{ color }}>{total}</p>}
       </div>
       <div className="border border-gray-200 rounded-lg overflow-hidden">
-        <table className="w-full">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] lg:min-w-0">
           <thead style={{ backgroundColor: '#f9fafb' }}>
             <tr>
               {head.map((h, i) => (
@@ -793,7 +856,7 @@ function Section({ title, color, total, head, rows }: {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={head.length} className={`px-3 py-4 text-center${compact ? ' text-xs' : ''}`} style={{ color: INK, opacity: 0.4 }}>
-                  Tidak ada data
+                  {emptyText ?? "Tidak ada data"}
                 </td>
               </tr>
             ) : rows.map((cells, i) => (
@@ -801,6 +864,7 @@ function Section({ title, color, total, head, rows }: {
             ))}
           </tbody>
         </table>
+        </div>
       </div>
     </div>
   );
@@ -835,6 +899,8 @@ function RincianSections({ data, compact = false }: { data: LaporanDTO["rincian"
   const online = data.penjualan.filter((r) => r.asal === "commerce");
   const cashIn = data.cashFlow.filter((r) => r.tipe === "in");
   const cashOut = data.cashFlow.filter((r) => r.tipe === "out");
+  // Riwayat lama di localStorage bisa belum punya `pengeluaran`.
+  const pengeluaran = data.pengeluaran ?? [];
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
   /** Format tanggal ala desain: ringkas "dd/MM HH:mm" (cash "dd/MM"), penuh "dd MMM yyyy, HH:mm". */
   const tgl = (value: string, withTime = true) =>
@@ -917,7 +983,7 @@ function RincianSections({ data, compact = false }: { data: LaporanDTO["rincian"
         ])}
       />
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <Section
           title="Cash In"
           color={GREEN}
@@ -942,7 +1008,176 @@ function RincianSections({ data, compact = false }: { data: LaporanDTO["rincian"
           ])}
         />
       </div>
+
+      <PengeluaranSection rows={pengeluaran} />
     </>
     </CompactCtx.Provider>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Seksi Pengeluaran (pengeluaran pribadi toko / prive) — mengikuti desain:
+// subtitle, tabel Nomor | Tanggal | Keterangan | Nilai Pengeluaran, baris TOTAL.
+// ---------------------------------------------------------------------------
+
+function PengeluaranSection({ rows }: { rows: LaporanPengeluaranRow[] }) {
+  const compact = useContext(CompactCtx);
+  const total = rows.reduce((a, r) => a + r.jumlah, 0);
+  const cell = `px-3 py-2${compact ? ' text-xs' : ''}`;
+  return (
+    <div className={compact ? "mb-3" : "mb-6"}>
+      <div className="mb-2">
+        <h4 className={compact ? "text-sm font-semibold" : ""} style={{ color: '#000000' }}>Pengeluaran</h4>
+        <p className={`mt-1${compact ? ' text-xs' : ' text-sm'}`} style={{ color: INK, opacity: 0.6 }}>
+          Pengeluaran pribadi toko, tersinkron otomatis dari transaksi Pengeluaran
+        </p>
+      </div>
+      <div className="border border-gray-200 rounded-lg overflow-hidden">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[640px] lg:min-w-0">
+          <thead style={{ backgroundColor: '#f9fafb' }}>
+            <tr>
+              <th className={cell} style={{ color: '#000000', textAlign: 'left' }}>Nomor</th>
+              <th className={cell} style={{ color: '#000000', textAlign: 'left' }}>Tanggal</th>
+              <th className={cell} style={{ color: '#000000', textAlign: 'left' }}>Keterangan</th>
+              <th className={cell} style={{ color: '#000000', textAlign: 'right' }}>Nilai Pengeluaran</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length === 0 ? (
+              <tr>
+                <td colSpan={4} className={`px-3 py-4 text-center${compact ? ' text-xs' : ''}`} style={{ color: INK, opacity: 0.4 }}>
+                  Belum ada transaksi Pengeluaran pada laporan
+                </td>
+              </tr>
+            ) : (
+              <>
+                {rows.map((r) => (
+                  <tr key={r.noPengeluaran} className="border-t border-gray-200">
+                    <Td color={GREEN}>{r.noPengeluaran}</Td>
+                    <Td>{fmtWib(r.tanggal, compact ? "dd/MM" : "dd MMM yyyy")}</Td>
+                    <Td>{r.keterangan || '-'}</Td>
+                    <Td align="right" color={RED}>{formatRp(r.jumlah)}</Td>
+                  </tr>
+                ))}
+                <tr className="border-t border-gray-200" style={{ backgroundColor: '#f9fafb' }}>
+                  <td colSpan={3} className={`${cell} font-medium`} style={{ color: '#000000', textAlign: 'left' }}>TOTAL</td>
+                  <td className={`${cell} font-medium`} style={{ color: RED, textAlign: 'right' }}>{formatRp(total)}</td>
+                </tr>
+              </>
+            )}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Seksi posisi aset (kumulatif s.d. akhir periode): Modal Awal, Hutang, Piutang.
+// Seluruhnya ditampilkan SEKALI di modal Lihat (bukan per segmen minggu/bulan),
+// karena posisinya kumulatif — bukan transaksi dalam periode.
+// ---------------------------------------------------------------------------
+
+function PosisiAsetSections({ modalAwal, hutang, piutang }: {
+  modalAwal: LaporanModalAwalRow[];
+  hutang: LaporanHutangRow[];
+  piutang: LaporanPiutangRow[];
+}) {
+  const totalModal = modalAwal.reduce((a, r) => a + r.jumlah, 0);
+  const totalHutang = hutang.reduce((a, r) => a + r.sisaHutang, 0);
+  const totalPiutang = piutang.reduce((a, r) => a + r.sisaPiutang, 0);
+
+  const modalRows: React.ReactNode[][] = modalAwal.map((r, i) => [
+    <Td key={`tgl-${i}`}>{fmtWib(r.tanggal, "dd MMM yyyy")}</Td>,
+    <Td key={`ket-${i}`}>{r.keterangan || '-'}</Td>,
+    <Td key={`jml-${i}`} align="right" color={GREEN}>{formatRp(r.jumlah)}</Td>,
+  ]);
+  if (modalAwal.length > 0) {
+    modalRows.push([
+      <Td key="total-lbl" bold>TOTAL</Td>,
+      <Td key="total-ket">-</Td>,
+      <Td key="total-nilai" align="right" bold color={GREEN}>{formatRp(totalModal)}</Td>,
+    ]);
+  }
+
+  const hutangRows: React.ReactNode[][] = hutang.map((r, i) => [
+    <Td key={`no-${i}`} color={GREEN}>{r.noPembelian}</Td>,
+    <Td key={`tgl-${i}`}>{fmtWib(r.tanggal, "dd MMM yyyy")}</Td>,
+    <Td key={`sup-${i}`}>{r.supplier || '-'}</Td>,
+    <Td key={`jt-${i}`}>{r.jatuhTempo ? fmtWib(r.jatuhTempo, "dd MMM yyyy") : '-'}</Td>,
+    <Td key={`gt-${i}`} align="right">{formatRp(r.grandTotal)}</Td>,
+    <Td key={`by-${i}`} align="right">{formatRp(r.totalDibayar)}</Td>,
+    <Td key={`ss-${i}`} align="right" bold color={RED}>{formatRp(r.sisaHutang)}</Td>,
+  ]);
+  if (hutang.length > 0) {
+    hutangRows.push([
+      <Td key="total-lbl" bold>TOTAL</Td>,
+      <Td key="total-tgl">-</Td>,
+      <Td key="total-sup">-</Td>,
+      <Td key="total-jt">-</Td>,
+      <Td key="total-gt">-</Td>,
+      <Td key="total-by">-</Td>,
+      <Td key="total-ss" align="right" bold color={RED}>{formatRp(totalHutang)}</Td>,
+    ]);
+  }
+
+  const piutangRows: React.ReactNode[][] = piutang.map((r, i) => [
+    <Td key={`no-${i}`} color={GREEN}>{r.noPesanan}</Td>,
+    <Td key={`tgl-${i}`}>{fmtWib(r.tanggal, "dd MMM yyyy")}</Td>,
+    <Td key={`plg-${i}`}>{r.pelanggan || '-'}</Td>,
+    <Td key={`tt-${i}`} align="right">{formatRp(r.total)}</Td>,
+    <Td key={`by-${i}`} align="right">{formatRp(r.totalDibayar)}</Td>,
+    <Td key={`ss-${i}`} align="right" bold color={GREEN}>{formatRp(r.sisaPiutang)}</Td>,
+  ]);
+  if (piutang.length > 0) {
+    piutangRows.push([
+      <Td key="total-lbl" bold>TOTAL</Td>,
+      <Td key="total-tgl">-</Td>,
+      <Td key="total-plg">-</Td>,
+      <Td key="total-tt">-</Td>,
+      <Td key="total-by">-</Td>,
+      <Td key="total-ss" align="right" bold color={GREEN}>{formatRp(totalPiutang)}</Td>,
+    ]);
+  }
+
+  return (
+    <>
+      <Section
+        title="Modal Awal"
+        color={GREEN}
+        total={formatRp(totalModal)}
+        emptyText="Belum ada catatan Modal Awal"
+        head={[{ label: 'Tanggal' }, { label: 'Keterangan' }, { label: 'Jumlah', align: 'right' }]}
+        rows={modalRows}
+      />
+
+      <Section
+        title="Hutang"
+        color={RED}
+        total={formatRp(totalHutang)}
+        emptyText="Tidak ada hutang"
+        head={[
+          { label: 'No. Pembelian' }, { label: 'Tanggal' }, { label: 'Supplier' },
+          { label: 'Jatuh Tempo' }, { label: 'Total', align: 'right' },
+          { label: 'Dibayar', align: 'right' }, { label: 'Sisa Hutang', align: 'right' },
+        ]}
+        rows={hutangRows}
+      />
+
+      <Section
+        title="Piutang"
+        color={GREEN}
+        total={formatRp(totalPiutang)}
+        emptyText="Tidak ada piutang"
+        head={[
+          { label: 'No. Pesanan' }, { label: 'Tanggal' }, { label: 'Pelanggan' },
+          { label: 'Total', align: 'right' }, { label: 'Dibayar', align: 'right' },
+          { label: 'Sisa Piutang', align: 'right' },
+        ]}
+        rows={piutangRows}
+      />
+    </>
   );
 }

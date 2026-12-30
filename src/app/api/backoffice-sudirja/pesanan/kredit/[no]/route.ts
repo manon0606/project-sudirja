@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
+import { ok, fail, requireAdminOrPosKey, tolakTanpaIzinAtauPosKey } from "@/lib/api-helpers";
 import { getCurrentAdmin } from "@/lib/auth";
 import {
   getKreditByNo,
@@ -12,6 +12,8 @@ type Ctx = { params: Promise<{ no: string }> };
 export async function GET(request: NextRequest, ctx: Ctx) {
   const requester = await requireAdminOrPosKey(request);
   if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  const tolak = await tolakTanpaIzinAtauPosKey(request, ["pesanan"]);
+  if (tolak) return tolak;
   const { no } = await ctx.params;
   try {
     const kredit = await getKreditByNo(no);
@@ -27,6 +29,8 @@ export async function GET(request: NextRequest, ctx: Ctx) {
 export async function POST(request: NextRequest, ctx: Ctx) {
   const requester = await requireAdminOrPosKey(request);
   if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  const tolak = await tolakTanpaIzinAtauPosKey(request, ["pesanan"]);
+  if (tolak) return tolak;
   const { no } = await ctx.params;
 
   let body: unknown;

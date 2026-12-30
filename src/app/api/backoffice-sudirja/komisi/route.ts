@@ -1,9 +1,10 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { listKomisiRekap, listKomisiTransaksi, parseKomisiListParams } from "@/lib/komisi-service";
 
 export async function GET(request: NextRequest) {
-  if (!await requireAdmin()) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const tolak = await tolakTanpaIzin(["user"]);
+  if (tolak) return tolak;
   try {
     const userId = Number(request.nextUrl.searchParams.get("userId") ?? "0");
     if (Number.isInteger(userId) && userId > 0) {

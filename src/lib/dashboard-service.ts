@@ -10,9 +10,21 @@ import type {
   PesananTerbaruRow,
 } from "@/lib/dashboard-types";
 
-export function parseDashboardParams(q: URLSearchParams): { range: "7" | "30" | "year" } {
-  const raw = q.get("range") ?? "7";
-  return { range: raw === "30" || raw === "year" ? (raw as "30" | "year") : "7" };
+/** Hasil parse parameter dashboard — tidak valid → { ok:false, message } (route → 422). */
+export type DashboardParamsResult =
+  | { ok: true; range: "7" | "30" | "year" }
+  | { ok: false; message: string };
+
+/**
+ * Parse `?range=7|30|year`. Tanpa parameter (atau kosong) → default "7".
+ * Nilai lain → error "Range harus 7, 30, atau year." (dulu diam-diam fallback
+ * ke "7" dengan respons 200 — menutupi salah ketik pemanggil).
+ */
+export function parseDashboardParams(q: URLSearchParams): DashboardParamsResult {
+  const raw = q.get("range");
+  if (raw == null || raw === "") return { ok: true, range: "7" };
+  if (raw === "7" || raw === "30" || raw === "year") return { ok: true, range: raw };
+  return { ok: false, message: "Range harus 7, 30, atau year." };
 }
 
 /** Hitung rentang [from, to] & [prevFrom, prevTo] (periode sebelumnya utk pertumbuhan). */
@@ -158,7 +170,7 @@ function pct(cur: number, prev: number): number | null {
   return Math.round(((cur - prev) / prev) * 1000) / 10;
 }
 
-export async function getDashboard(params: ReturnType<typeof parseDashboardParams>): Promise<DashboardDTO> {
+export async function getDashboard(params: { range: "7" | "30" | "year" }): Promise<DashboardDTO> {
   const { start, end, prevStart, prevEnd } = resolveRange(params.range);
   const fromS = fmt(start);
   const toS = fmt(end);

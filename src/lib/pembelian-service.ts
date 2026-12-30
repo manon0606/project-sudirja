@@ -3,15 +3,19 @@ import "server-only";
 import { execute, query, withTransaction } from "@/lib/db";
 import type { ResultSetHeader, RowDataPacket, PoolConnection } from "mysql2/promise";
 import type {
+  BayarPembelianInput,
   CreatePembelianBahanInput,
   CreatePembelianInput,
   CreatePembelianItemInput,
   CreatePembelianPecahanInput,
+  MetodeBayar,
   PembelianBahanDTO,
+  PembelianBayarDTO,
   PembelianDTO,
   PembelianItemDTO,
   PembelianListResponse,
   PembelianPecahanDTO,
+  StatusHutang,
   SupplierRingkas,
 } from "@/lib/pembelian-types";
 
@@ -22,11 +26,25 @@ interface PembelianRow extends RowDataPacket {
   supplier_id: number;
   ppn: string | number;
   catatan: string | null;
+  metode_bayar: string;
+  periode_kredit: string | null;
+  jatuh_tempo: Date | string | null;
+  /** Subquery `SUM(pembelian_bayar.jumlah)` — bukan kolom tersimpan. */
+  total_dibayar: string | number;
   created_at: Date | string;
   sup_kode: string;
   sup_nama: string;
   sup_kota: string | null;
   sup_telepon: string | null;
+}
+
+interface PembelianBayarRow extends RowDataPacket {
+  id: number;
+  pembelian_id: number;
+  jumlah: string | number;
+  catatan: string | null;
+  dicatat_oleh: string;
+  created_at: Date | string;
 }
 
 interface ItemRow extends RowDataPacket {
@@ -66,7 +84,8 @@ interface PecahanRow extends RowDataPacket {
 }
 
 const HEADER_SELECT = `
-  SELECT pb.*, s.kode AS sup_kode, s.nama AS sup_nama, s.kota AS sup_kota, s.telepon AS sup_telepon
+  SELECT pb.*, s.kode AS sup_kode, s.nama AS sup_nama, s.kota AS sup_kota, s.telepon AS sup_telepon,
+         COALESCE((SELECT SUM(b.jumlah) FROM pembelian_bayar b WHERE b.pembelian_id = pb.id), 0) AS total_dibayar
   FROM pembelian pb
   LEFT JOIN supplier s ON s.id = pb.supplier_id`;
 
@@ -127,7 +146,99 @@ function computeRingkasan(items: PembelianItemDTO[], ppn: number): { totalPembel
   return { totalPembelian, totalBiayaRepack, totalPpn, grandTotal, estimasiLaba };
 }
 
-function toDTO(row: PembelianRow, items: PembelianItemDTO[]): PembelianDTO {
+// ---------------------------------------------------------------------------
+// Fungsi murni hutang (tanpa DB — bisa diuji langsung)
+// ---------------------------------------------------------------------------
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Label periode kredit (persis 4 nilai desain) → tambahan bulan ke tanggal
+ * pembelian untuk `jatuh_tempo`.
+ */
+export const PERIODE_KREDIT_BULAN: Record<string, number> = {
+  "Bayar Bulan Depan": 1,
+  "Cicil 3 Bulan": 3,
+  "Cicil 6 Bulan": 6,
+  "Cicil 12 Bulan": 12,
+};
+
+export function isValidPeriodeKredit(periode: unknown): periode is string {
+  return typeof periode === "string" && Object.prototype.hasOwnProperty.call(PERIODE_KREDIT_BULAN, periode);
+}
+
+/** Ambil komponen tanggal (yyyy-MM-dd) dari string ISO / Date tanpa geser hari. */
+function toDateParts(value: string | Date): { year: number; month: number; day: number } | null {
+  const match = typeof value === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(value) : null;
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return { year, month, day };
+  }
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  // String datetime tanpa zona diparse lokal; pakai komponen UTC agar hasil
+  // sama untuk input 'YYYY-MM-DD' (Date = tengah malam UTC).
+  return { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+}
+
+function daysInMonth(year: number, month1: number): number {
+  return new Date(Date.UTC(year, month1, 0)).getUTCDate();
+}
+
+/**
+ * `jatuh_tempo` = tanggal pembelian + N bulan sesuai label periode kredit.
+ * Mengembalikan 'YYYY-MM-DD'; null bila periode tidak dikenal / tanggal tidak valid.
+ * Tanggal 29-31 dipatok ke hari terakhir bulan target (mis. 31 Jan + 1 bulan = 28/29 Feb).
+ */
+export function hitungJatuhTempo(tanggal: string | Date, periodeKredit: string | null | undefined): string | null {
+  if (!isValidPeriodeKredit(periodeKredit)) return null;
+  const parts = toDateParts(tanggal);
+  if (!parts) return null;
+  const bulan = PERIODE_KREDIT_BULAN[periodeKredit];
+  const targetMonth0 = parts.month - 1 + bulan;
+  const year = parts.year + Math.floor(targetMonth0 / 12);
+  const month = ((targetMonth0 % 12) + 12) % 12; // 0-based
+  const day = Math.min(parts.day, daysInMonth(year, month + 1));
+  const pad = (x: number) => String(x).padStart(2, "0");
+  return `${year}-${pad(month + 1)}-${pad(day)}`;
+}
+
+/** Sisa hutang = grandTotal − Σ pembayaran; ≤ 0 berarti lunas. */
+export function hitungSisaHutang(grandTotal: number, totalDibayar: number): number {
+  return round2(grandTotal - totalDibayar);
+}
+
+/** Status hutang dari sisa: lunas bila sisa ≤ 0. */
+export function hitungStatusHutang(sisaHutang: number): StatusHutang {
+  return sisaHutang <= 0 ? "Lunas" : "Belum Lunas";
+}
+
+/**
+ * Posisi hutang sebuah pembelian (desain: `paidAmount`/`outstandingAmount`/`debtStatus`).
+ * - Tunai: lunas sejak awal — uang diterima penuh saat pembelian, jadi
+ *   `totalDibayar = grandTotal` dan `sisaHutang = 0` (bukan grandTotal).
+ * - Kredit: `totalDibayar = Σ pembelian_bayar`, `sisaHutang = grandTotal − Σ angsuran`.
+ */
+export function hitungPosisiHutang(
+  metodeBayar: MetodeBayar,
+  grandTotal: number,
+  totalBayarAngsuran: number,
+): { totalDibayar: number; sisaHutang: number; statusHutang: StatusHutang } {
+  if (metodeBayar === "Tunai") {
+    return { totalDibayar: round2(grandTotal), sisaHutang: 0, statusHutang: "Lunas" };
+  }
+  const sisaHutang = hitungSisaHutang(grandTotal, totalBayarAngsuran);
+  return { totalDibayar: round2(totalBayarAngsuran), sisaHutang, statusHutang: hitungStatusHutang(sisaHutang) };
+}
+
+function toDTO(
+  row: PembelianRow,
+  items: PembelianItemDTO[],
+  pembayaran: PembelianBayarDTO[] = [],
+): PembelianDTO {
   const supplier: SupplierRingkas = {
     id: row.supplier_id,
     kode: row.sup_kode,
@@ -137,6 +248,12 @@ function toDTO(row: PembelianRow, items: PembelianItemDTO[]): PembelianDTO {
   };
   const ppn = Number(row.ppn);
   const ringkas = computeRingkasan(items, ppn);
+  const metodeBayar: MetodeBayar = row.metode_bayar === "Kredit" ? "Kredit" : "Tunai";
+  const { totalDibayar, sisaHutang, statusHutang } = hitungPosisiHutang(
+    metodeBayar,
+    ringkas.grandTotal,
+    round2(Number(row.total_dibayar ?? 0)),
+  );
   return {
     id: row.id,
     noPembelian: row.no_pembelian,
@@ -147,7 +264,22 @@ function toDTO(row: PembelianRow, items: PembelianItemDTO[]): PembelianDTO {
     createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(),
     items,
     ...ringkas,
+    metodeBayar,
+    periodeKredit: row.periode_kredit ?? null,
+    jatuhTempo: row.jatuh_tempo ? formatTanggalOnly(row.jatuh_tempo) : null,
+    totalDibayar,
+    sisaHutang,
+    statusHutang,
+    pembayaran,
   };
+}
+
+/** Kolom DATE → 'YYYY-MM-DD' (aman untuk Date hasil mysql2 maupun string). */
+function formatTanggalOnly(value: Date | string): string | null {
+  const parts = toDateParts(value);
+  if (!parts) return null;
+  const pad = (x: number) => String(x).padStart(2, "0");
+  return `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +287,7 @@ function toDTO(row: PembelianRow, items: PembelianItemDTO[]): PembelianDTO {
 // ---------------------------------------------------------------------------
 
 export function parseListParams(q: URLSearchParams) {
+  const metodeRaw = (q.get("metodeBayar") ?? "").trim();
   return {
     page: Math.max(1, Number(q.get("page")) || 1),
     pageSize: Math.min(100, Math.max(1, Number(q.get("pageSize")) || 10)),
@@ -163,6 +296,8 @@ export function parseListParams(q: URLSearchParams) {
     dateTo: q.get("dateTo") ?? "",
     sortBy: q.get("sortBy") ?? "created_at",
     sortOrder: q.get("sortOrder") === "asc" ? "ASC" as const : "DESC" as const,
+    /** "" = semua metode; selain itu hanya "Tunai" / "Kredit". */
+    metodeBayar: metodeRaw === "Tunai" || metodeRaw === "Kredit" ? (metodeRaw as MetodeBayar) : ("" as const),
   };
 }
 
@@ -215,6 +350,7 @@ export async function listPembelian(params: ReturnType<typeof parseListParams>):
   }
   if (params.dateFrom) { where.push("pb.tanggal >= ?"); args.push(`${params.dateFrom} 00:00:00`); }
   if (params.dateTo) { where.push("pb.tanggal <= ?"); args.push(`${params.dateTo} 23:59:59`); }
+  if (params.metodeBayar) { where.push("pb.metode_bayar = ?"); args.push(params.metodeBayar); }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
   const count = await query<RowDataPacket[]>(`SELECT COUNT(*) total FROM pembelian pb LEFT JOIN supplier s ON s.id = pb.supplier_id ${whereSql}`, args);
@@ -236,12 +372,27 @@ export async function listPembelian(params: ReturnType<typeof parseListParams>):
   };
 }
 
+function toBayarDTO(r: PembelianBayarRow): PembelianBayarDTO {
+  return {
+    id: r.id,
+    jumlah: Number(r.jumlah),
+    catatan: r.catatan,
+    dicatatOleh: r.dicatat_oleh,
+    createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : new Date(r.created_at).toISOString(),
+  };
+}
+
 export async function getPembelianById(id: number): Promise<PembelianDTO | null> {
   const { rows } = await query<PembelianRow[]>(`${HEADER_SELECT} WHERE pb.id = ? LIMIT 1`, [id]);
   const row = rows[0];
   if (!row) return null;
   const itemsMap = await loadItems([row.id]);
-  return toDTO(row, itemsMap.get(row.id) ?? []);
+  // Riwayat angsuran (hutang) — hanya untuk detail satu pembelian.
+  const { rows: bayarRows } = await query<PembelianBayarRow[]>(
+    `SELECT * FROM pembelian_bayar WHERE pembelian_id = ? ORDER BY id ASC`,
+    [id],
+  );
+  return toDTO(row, itemsMap.get(row.id) ?? [], bayarRows.map(toBayarDTO));
 }
 
 // ---------------------------------------------------------------------------
@@ -330,8 +481,95 @@ export function validatePembelian(body: unknown): PembelianValidation {
     });
   }
 
+  // Metode bayar (Hutang): default "Tunai" bila tidak dikirim — pemanggil lama tetap valid.
+  const metodeRaw = typeof b.metodeBayar === "string" ? b.metodeBayar.trim() : "";
+  const metodeBayar = metodeRaw === "" ? "Tunai" : metodeRaw;
+  if (metodeBayar !== "Tunai" && metodeBayar !== "Kredit") {
+    details.metodeBayar = "Metode bayar harus Tunai atau Kredit.";
+  }
+  // Kredit wajib memakai salah satu dari 4 label periode; Tunai menyimpan periode null.
+  const periodeRaw = typeof b.periodeKredit === "string" ? b.periodeKredit.trim() : "";
+  let periodeKredit: string | null = null;
+  if (metodeBayar === "Kredit") {
+    if (isValidPeriodeKredit(periodeRaw)) {
+      periodeKredit = periodeRaw;
+    } else {
+      details.periodeKredit = "Periode kredit wajib dipilih: Bayar Bulan Depan, Cicil 3 Bulan, Cicil 6 Bulan, atau Cicil 12 Bulan.";
+    }
+  }
+
   if (Object.keys(details).length) return { ok: false, details };
-  return { ok: true, data: { tanggal, supplierId, ppn, catatan, items: parsedItems } };
+  return {
+    ok: true,
+    data: {
+      tanggal,
+      supplierId,
+      ppn,
+      catatan,
+      items: parsedItems,
+      metodeBayar: metodeBayar as MetodeBayar,
+      periodeKredit,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Validasi pembayaran angsuran (hutang)
+// ---------------------------------------------------------------------------
+
+export interface BayarPembelianValidation {
+  ok: boolean;
+  data?: BayarPembelianInput;
+  details?: Record<string, string>;
+  message?: string;
+}
+
+/**
+ * Validasi pembayaran angsuran hutang (murni, tanpa DB):
+ * - hanya pembelian metode Kredit (bila konteks metode diberikan),
+ * - `jumlah` > 0 dan tidak melebihi sisa hutang,
+ * - `dicatatOleh` wajib ada (diisi dari admin yang mencatat).
+ */
+export function validateBayarPembelian(
+  body: unknown,
+  ctx: { metodeBayar?: string; sisaHutang?: number; dicatatOleh?: string } = {},
+): BayarPembelianValidation {
+  const details: Record<string, string> = {};
+  const b = (body ?? {}) as Record<string, unknown>;
+  const jumlah = Number(b.jumlah);
+  const catatan = typeof b.catatan === "string" && b.catatan.trim() ? b.catatan.trim().slice(0, 255) : null;
+  const dicatatOlehRaw = typeof b.dicatatOleh === "string" && b.dicatatOleh.trim()
+    ? b.dicatatOleh.trim()
+    : typeof ctx.dicatatOleh === "string" && ctx.dicatatOleh.trim() ? ctx.dicatatOleh.trim() : "";
+  const dicatatOleh = dicatatOlehRaw.slice(0, 100);
+
+  if (ctx.metodeBayar !== undefined && ctx.metodeBayar !== "Kredit") {
+    return {
+      ok: false,
+      message: "Pembayaran angsuran hanya dapat dicatat untuk pembelian dengan metode Kredit.",
+    };
+  }
+  if (!Number.isFinite(jumlah) || jumlah <= 0) {
+    details.jumlah = "Jumlah pembayaran harus lebih dari Rp 0.";
+  } else if (ctx.sisaHutang !== undefined && jumlah > ctx.sisaHutang) {
+    details.jumlah = `Jumlah pembayaran melebihi sisa hutang (Rp ${ctx.sisaHutang.toLocaleString("id-ID")}).`;
+  }
+  if (!dicatatOleh) details.dicatatOleh = "Pencatat pembayaran wajib diisi.";
+  if (Object.keys(details).length) return { ok: false, details };
+  return { ok: true, data: { jumlah, catatan, dicatatOleh } };
+}
+
+/** Error pembayaran angsuran: NOT_FOUND (404) atau VALIDATION_ERROR (422). */
+export class BayarPembelianError extends Error {
+  code: "NOT_FOUND" | "VALIDATION_ERROR";
+  details?: Record<string, string>;
+
+  constructor(code: "NOT_FOUND" | "VALIDATION_ERROR", message: string, details?: Record<string, string>) {
+    super(message);
+    this.name = "BayarPembelianError";
+    this.code = code;
+    this.details = details;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -446,25 +684,53 @@ function hitungAlokasi(
   return hasil;
 }
 
-export async function createPembelian(input: CreatePembelianInput): Promise<PembelianDTO> {
-  const id = await withTransaction<number>(async (conn) => {
-    if (!await supplierExists(input.supplierId, conn)) throw new Error("SUPPLIER_NOT_FOUND");
-    // Nomor unik: MAX+1; ulang sekali bila tabrakan (mis. dua request bersamaan).
-    let no = "";
-    let result: ResultSetHeader | null = null;
-    for (let attempt = 0; attempt < 3 && !result; attempt++) {
-      no = await generateNo(conn);
-      try {
-        const [ins] = await conn.query<ResultSetHeader>(
-          `INSERT INTO pembelian (no_pembelian, tanggal, supplier_id, ppn, catatan) VALUES (?, ?, ?, ?, ?)`,
-          [no, new Date(input.tanggal), input.supplierId, input.ppn ?? 0, input.catatan ?? null],
-        );
-        result = ins;
-      } catch (e) {
-        if ((e as { code?: string }).code !== "ER_DUP_ENTRY" || attempt === 2) throw e;
+/** True bila error MySQL aman di-retry pada transaksi yang sudah rollback:
+ *  tabrakan UNIQUE (ER_DUP_ENTRY) maupun deadlock (ER_LOCK_DEADLOCK). */
+function isDuplikatAtauDeadlock(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  return code === "ER_DUP_ENTRY" || code === "ER_LOCK_DEADLOCK";
+}
+
+/**
+ * Ulangi seluruh transaksi saat tabrakan nomor/deadlock — transaksi sebelumnya
+ * sudah rollback dan transaksi baru punya snapshot segar (REPEATABLE READ tidak
+ * melihat commit transaksi lain dalam snapshot yang sama), sehingga MAX+1
+ * membaca nomor terbaru. Backoff acak kecil agar request paralel tidak serempak.
+ */
+async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 5): Promise<T> {
+  let terakhir: unknown = null;
+  for (let percobaan = 0; percobaan < maksPercobaan; percobaan++) {
+    try {
+      return await aksi();
+    } catch (e) {
+      if (!isDuplikatAtauDeadlock(e)) throw e;
+      terakhir = e;
+      if (percobaan < maksPercobaan - 1) {
+        await new Promise((r) => setTimeout(r, 25 + Math.floor(Math.random() * 75)));
       }
     }
-    if (!result) throw new Error("Gagal membuat pembelian.");
+  }
+  throw terakhir;
+}
+
+export async function createPembelian(input: CreatePembelianInput): Promise<PembelianDTO> {
+  // Validasi ringan (murni) sebelum transaksi — perilaku sama seperti sebelumnya.
+  const metodeBayar: MetodeBayar = input.metodeBayar === "Kredit" ? "Kredit" : "Tunai";
+  const periodeKredit = metodeBayar === "Kredit" ? input.periodeKredit ?? null : null;
+  const jatuhTempo = metodeBayar === "Kredit" ? hitungJatuhTempo(input.tanggal, periodeKredit) : null;
+  if (metodeBayar === "Kredit" && (!isValidPeriodeKredit(periodeKredit) || !jatuhTempo)) {
+    throw new Error("Periode kredit tidak valid.");
+  }
+  // Retry SELURUH transaksi bila tabrakan nomor/deadlock (lihat ulangSaatDuplikat).
+  const id = await ulangSaatDuplikat(() => withTransaction<number>(async (conn) => {
+    if (!await supplierExists(input.supplierId, conn)) throw new Error("SUPPLIER_NOT_FOUND");
+    // Nomor unik: MAX+1 (FOR UPDATE) di koneksi transaksi yang sama.
+    const no = await generateNo(conn);
+    const [result] = await conn.query<ResultSetHeader>(
+      `INSERT INTO pembelian (no_pembelian, tanggal, supplier_id, ppn, catatan, metode_bayar, periode_kredit, jatuh_tempo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [no, new Date(input.tanggal), input.supplierId, input.ppn ?? 0, input.catatan ?? null, metodeBayar, periodeKredit, jatuhTempo],
+    );
     for (const it of input.items) {
       // Default satuan pertama bila tidak diberikan.
       let produkSatuanId = it.produkSatuanId ?? null;
@@ -518,7 +784,7 @@ export async function createPembelian(input: CreatePembelianInput): Promise<Pemb
       }
     }
     return result.insertId;
-  });
+  }));
   const created = await getPembelianById(id);
   if (!created) throw new Error("Gagal membuat pembelian.");
   return created;
@@ -542,4 +808,56 @@ export async function deletePembelian(id: number): Promise<boolean> {
     await conn.query(`DELETE FROM pembelian WHERE id = ?`, [id]);
   });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Pembayaran angsuran hutang (pembelian Kredit)
+// ---------------------------------------------------------------------------
+
+/**
+ * Catat pembayaran/angsuran hutang pembelian Kredit ke `pembelian_bayar`.
+ * - hanya untuk metode Kredit (pembelian Tunai ditolak),
+ * - `jumlah` > 0 dan tidak melebihi sisa hutang,
+ * - insert dijalankan dalam `withTransaction` dengan cek ulang sisa.
+ * Mengembalikan DTO pembelian terbaru (termasuk `pembayaran[]`);
+ * melempar `BayarPembelianError` (NOT_FOUND / VALIDATION_ERROR) bila ditolak.
+ */
+export async function bayarPembelian(id: number, input: BayarPembelianInput): Promise<PembelianDTO> {
+  const current = await getPembelianById(id);
+  if (!current) throw new BayarPembelianError("NOT_FOUND", "Pembelian tidak ditemukan.");
+
+  const parsed = validateBayarPembelian(input, {
+    metodeBayar: current.metodeBayar,
+    sisaHutang: current.sisaHutang,
+  });
+  const data = parsed.data;
+  if (!parsed.ok || !data) {
+    throw new BayarPembelianError("VALIDATION_ERROR", parsed.message ?? "Data pembayaran tidak valid.", parsed.details);
+  }
+
+  await withTransaction(async (conn) => {
+    // Cek ulang sisa di dalam transaksi — dua angsuran bersamaan tidak boleh
+    // membuat total pembayaran melebihi hutang.
+    const [rows] = await conn.query<RowDataPacket[]>(
+      `SELECT COALESCE(SUM(jumlah), 0) AS terbayar FROM pembelian_bayar WHERE pembelian_id = ?`,
+      [id],
+    );
+    const terbayar = round2(Number((rows[0] as { terbayar: string | number } | undefined)?.terbayar ?? 0));
+    const sisa = hitungSisaHutang(current.grandTotal, terbayar);
+    if (data.jumlah > sisa) {
+      throw new BayarPembelianError(
+        "VALIDATION_ERROR",
+        `Jumlah pembayaran melebihi sisa hutang (Rp ${sisa.toLocaleString("id-ID")}).`,
+        { jumlah: `Maksimal Rp ${sisa.toLocaleString("id-ID")}.` },
+      );
+    }
+    await conn.query(
+      `INSERT INTO pembelian_bayar (pembelian_id, jumlah, catatan, dicatat_oleh) VALUES (?, ?, ?, ?)`,
+      [id, data.jumlah, data.catatan, data.dicatatOleh],
+    );
+  });
+
+  const updated = await getPembelianById(id);
+  if (!updated) throw new BayarPembelianError("NOT_FOUND", "Pembelian tidak ditemukan.");
+  return updated;
 }

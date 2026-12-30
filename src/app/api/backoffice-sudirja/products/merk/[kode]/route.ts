@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import {
   getReferenceByKode,
   updateReference,
@@ -12,10 +12,23 @@ import {
 
 type Ctx = { params: Promise<{ kode: string }> };
 
+/** Ambil kode dari params; kosong/terlalu panjang → 422 "Kode merk tidak valid." */
+async function kodeMerk(ctx: Ctx): Promise<{ kode: string } | { error: ReturnType<typeof fail> }> {
+  const kode = (await ctx.params).kode.trim();
+  if (!kode || kode.length > 50) {
+    return { error: fail(422, "VALIDATION_ERROR", "Kode merk tidak valid.") };
+  }
+  return { kode };
+}
+
 export async function PATCH(request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  const { kode } = await ctx.params; // Next 16: params is async
+  const hasil = await kodeMerk(ctx);
+  if ("error" in hasil) return hasil.error;
+  const kode = hasil.kode; // Next 16: params is async
   let body: unknown;
   try {
     body = await request.json();
@@ -43,9 +56,13 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
 }
 
 export async function DELETE(_request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  const { kode } = await ctx.params;
+  const hasil = await kodeMerk(ctx);
+  if ("error" in hasil) return hasil.error;
+  const kode = hasil.kode;
   try {
     const existing = await getReferenceByKode("merk", kode);
     if (!existing) return fail(404, "NOT_FOUND", `Merk ${kode} tidak ditemukan.`);

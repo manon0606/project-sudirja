@@ -1,9 +1,11 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { searchPesananProduk } from "@/lib/pesanan-service";
 
 /** GET /pesanan/produk?search=&limit= — cari produk aktif utk form buat pesanan. */
 export async function GET(request: NextRequest) {
+  const tolak = await tolakTanpaIzin(["pesanan"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   try {

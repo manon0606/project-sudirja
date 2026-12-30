@@ -193,17 +193,46 @@ export async function getSupplierByKode(kode: string): Promise<SupplierRow | nul
 // Mutations
 // ---------------------------------------------------------------------------
 
-async function generateKode(conn?: PoolConnection): Promise<string> {
-  const run = async (q: string): Promise<number> => {
-    if (conn) {
-      const [rows] = await conn.query<RowDataPacket[]>(q);
-      return Number(rows[0]?.total ?? 0);
+/**
+ * True bila error MySQL aman di-retry pada transaksi yang sudah rollback:
+ * tabrakan UNIQUE (ER_DUP_ENTRY) maupun deadlock (ER_LOCK_DEADLOCK).
+ */
+function isDuplikat(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  return code === "ER_DUP_ENTRY" || code === "ER_LOCK_DEADLOCK";
+}
+
+/** Ulangi aksi saat tabrakan UNIQUE — nomor baru digenerate tiap percobaan. */
+async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 5): Promise<T> {
+  let terakhir: unknown = null;
+  for (let percobaan = 0; percobaan < maksPercobaan; percobaan++) {
+    try {
+      return await aksi();
+    } catch (e) {
+      if (!isDuplikat(e)) throw e;
+      terakhir = e;
+      if (percobaan < maksPercobaan - 1) {
+        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 45)));
+      }
     }
-    const { rows } = await query<RowDataPacket[]>(q);
-    return Number(rows[0]?.total ?? 0);
-  };
-  const total = await run(`SELECT COUNT(*) total FROM supplier`);
-  return `SUP-${String(total + 1).padStart(3, "0")}`;
+  }
+  throw terakhir;
+}
+
+/**
+ * Kode supplier `SUP-NNN` — MAX(suffix)+1 (bukan COUNT, supaya penghapusan
+ * supplier tidak membuat nomor berikutnya bentrok) di dalam transaksi yang sama.
+ */
+async function generateKode(conn?: PoolConnection): Promise<string> {
+  // SUBSTRING(kode, 5) → bagian "001" di belakang prefix "SUP-".
+  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(kode, 5) AS UNSIGNED)), 0) + 1 AS next FROM supplier WHERE kode LIKE 'SUP-%'`;
+  if (conn) {
+    // FOR UPDATE: current read + kunci rentang — penomoran paralel terserialisasi.
+    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`);
+    return `SUP-${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  }
+  const { rows } = await query<RowDataPacket[]>(sql);
+  return `SUP-${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
 }
 
 async function insertRow(conn: PoolConnection | undefined, kode: string, input: CreateSupplierInput): Promise<number> {
@@ -218,8 +247,14 @@ async function insertRow(conn: PoolConnection | undefined, kode: string, input: 
 }
 
 export async function createSupplier(input: CreateSupplierInput, conn?: PoolConnection): Promise<SupplierDTO> {
-  const kode = input.kode ?? await generateKode(conn);
-  const insertId = await insertRow(conn, kode, input);
+  // Kode dari user (input.kode) yang bentrok = kesalahan user → biarkan
+  // ER_DUP_ENTRY diteruskan (route memetakan 409 DUPLICATE_KODE). Kode
+  // auto-generated yang bentrok = balapan → retry dengan kode baru.
+  const insertId = conn
+    ? await insertRow(conn, input.kode ?? await generateKode(conn), input)
+    : input.kode != null
+      ? await insertRow(undefined, input.kode, input)
+      : await ulangSaatDuplikat(async () => insertRow(undefined, await generateKode(), input));
   const created = await getSupplier(insertId);
   if (!created) throw new Error("Gagal membuat supplier.");
   return created;
@@ -260,9 +295,15 @@ export async function bulkCreateSupplier(rows: CreateSupplierInput[]): Promise<B
         failures.push({ row: index + 1, nama: String(raw.nama ?? ""), message: Object.values(parsed.details ?? {})[0] ?? "Data tidak valid." });
         continue;
       }
+      const data = parsed.data;
       try {
-        const kode = parsed.data.kode ?? await generateKode(conn);
-        await insertRow(conn, kode, parsed.data);
+        // Kode auto-generated yang bentrok (balapan) → ulangi dengan kode baru;
+        // kode eksplisit dari user tetap satu kali jalan (duplikat = gagal baris).
+        if (data.kode != null) {
+          await insertRow(conn, data.kode, data);
+        } else {
+          await ulangSaatDuplikat(async () => insertRow(conn, await generateKode(conn), data));
+        }
         success++;
       } catch (error) {
         const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code: unknown }).code) : "";

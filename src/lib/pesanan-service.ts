@@ -44,6 +44,9 @@ export interface PesananRow {
   total: number | string;
   uang_diterima: number | string;
   kembalian: number | string;
+  bayar_tunai: number | string | null;
+  bayar_qris: number | string | null;
+  local_id: string | null;
   cash_in: number | string | null;
   cash_out: number | string | null;
   catatan: string | null;
@@ -125,6 +128,8 @@ export function toPesananDTO(row: PesananRow, items: PesananItemDTO[], kurir?: K
     total: Number(row.total),
     uangDiterima: Number(row.uang_diterima),
     kembalian: Number(row.kembalian),
+    bayarTunai: row.bayar_tunai == null ? null : Number(row.bayar_tunai),
+    bayarQris: row.bayar_qris == null ? null : Number(row.bayar_qris),
     cashIn: row.cash_in == null ? null : Number(row.cash_in),
     cashOut: row.cash_out == null ? null : Number(row.cash_out),
     catatan: row.catatan,
@@ -179,9 +184,16 @@ export function toReturItemDTO(row: {
   };
 }
 
+/** Identitas pencatat retur (admin yang memproses; POS push boleh tanpa). */
+export interface ReturPencatat {
+  nama: string;
+  username: string;
+}
+
 export function toReturDTO(
   row: { id: number; no_retur: string; pesanan_id: number; tipe: "semua" | "sebagian"; alasan: string; catatan: string | null; total_refund: number | string; status: "Selesai" | "Diproses"; created_at: Date; no_pesanan: string; kasir_nama?: string; kasir_username?: string },
   items: ReturItemDTO[],
+  pencatat?: ReturPencatat,
 ): ReturDTO {
   return {
     id: row.id,
@@ -193,8 +205,10 @@ export function toReturDTO(
     totalRefund: Number(row.total_refund),
     status: row.status,
     createdAt: row.created_at.toISOString(),
-    kasirNama: row.kasir_nama ?? "",
-    kasirUsername: row.kasir_username ?? "",
+    // Identitas pencatat dari pemanggil (sesi admin); fallback ke kolom row
+    // (kosong untuk jalur POS push yang tidak mengirim identitas).
+    kasirNama: pencatat?.nama ?? row.kasir_nama ?? "",
+    kasirUsername: pencatat?.username ?? row.kasir_username ?? "",
     items,
   };
 }
@@ -349,26 +363,122 @@ export async function getPesananByNo(noPesanan: string): Promise<PesananDTO | nu
 // Generate nomor urut ("ORD-YYYYMMDD-NNN" / "RTR-YYYYMMDD-NNN")
 // ---------------------------------------------------------------------------
 
-export async function generateNoPesanan(): Promise<string> {
-  const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const { rows } = await query<RowDataPacket[]>(
-    `SELECT COUNT(*) AS total FROM pesanan WHERE no_pesanan LIKE ?`,
-    [`ORD-${ymd}-%`],
-  );
-  const next = Number(rows[0]?.total ?? 0) + 1;
-  return `ORD-${ymd}-${String(next).padStart(3, "0")}`;
+/**
+ * True bila error MySQL aman di-retry pada transaksi yang sudah rollback:
+ * tabrakan UNIQUE (ER_DUP_ENTRY) maupun deadlock (ER_LOCK_DEADLOCK) — dua
+ * INSERT paralel bisa saling mengunci di indeks unik nomor pesanan.
+ */
+function isDuplikat(e: unknown): boolean {
+  const code = (e as { code?: string })?.code;
+  return code === "ER_DUP_ENTRY" || code === "ER_LOCK_DEADLOCK";
 }
 
-export async function generateNoRetur(): Promise<string> {
+/**
+ * Ulangi aksi transaksi saat tabrakan UNIQUE nomor (ER_DUP_ENTRY) — nomor baru
+ * digenerate tiap percobaan dan transaksi sebelumnya sudah di-rollback.
+ * Backoff acak kecil agar request paralel tidak serempak mencoba lagi.
+ */
+async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 5): Promise<T> {
+  let terakhir: unknown = null;
+  for (let percobaan = 0; percobaan < maksPercobaan; percobaan++) {
+    try {
+      return await aksi();
+    } catch (e) {
+      if (!isDuplikat(e)) throw e;
+      terakhir = e;
+      if (percobaan < maksPercobaan - 1) {
+        await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 45)));
+      }
+    }
+  }
+  throw terakhir;
+}
+
+/**
+ * Nomor pesanan `ORD-YYYYMMDD-NNN` — MAX(suffix)+1 per hari (bukan COUNT, agar
+ * penghapusan tidak menghasilkan nomor duplikat). Bila `conn` diberikan, MAX
+ * dibaca pada koneksi transaksi yang sama sehingga atomik dengan INSERT-nya.
+ */
+export async function generateNoPesanan(conn?: PoolConnection): Promise<string> {
   const now = new Date();
   const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const { rows } = await query<RowDataPacket[]>(
-    `SELECT COUNT(*) AS total FROM retur_pesanan WHERE no_retur LIKE ?`,
-    [`RTR-${ymd}-%`],
-  );
-  const next = Number(rows[0]?.total ?? 0) + 1;
-  return `RTR-${ymd}-${String(next).padStart(3, "0")}`;
+  const prefix = `ORD-${ymd}-`;
+  // SUBSTRING(no_pesanan, prefix.length + 1) → bagian "001" di belakang strip.
+  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_pesanan, ${prefix.length + 1}) AS UNSIGNED)), 0) + 1 AS next
+               FROM pesanan WHERE no_pesanan LIKE ?`;
+  if (conn) {
+    // FOR UPDATE: current read + kunci rentang — penomoran paralel terserialisasi.
+    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`, [`${prefix}%`]);
+    return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  }
+  const { rows } = await query<RowDataPacket[]>(sql, [`${prefix}%`]);
+  return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+}
+
+/** Nomor retur `RTR-YYYYMMDD-NNN` — MAX(suffix)+1 per hari (lihat generateNoPesanan). */
+export async function generateNoRetur(conn?: PoolConnection): Promise<string> {
+  const now = new Date();
+  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
+  const prefix = `RTR-${ymd}-`;
+  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_retur, ${prefix.length + 1}) AS UNSIGNED)), 0) + 1 AS next
+               FROM retur_pesanan WHERE no_retur LIKE ?`;
+  if (conn) {
+    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`, [`${prefix}%`]);
+    return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  }
+  const { rows } = await query<RowDataPacket[]>(sql, [`${prefix}%`]);
+  return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+}
+
+// ---------------------------------------------------------------------------
+// Helper murni POS (diskon eksplisit & idempotensi) — diuji tanpa DB
+// ---------------------------------------------------------------------------
+
+/** Terima number atau string numerik ("2000"); null/""/bukan angka → null. */
+export function angkaDari(nilai: unknown): number | null {
+  if (typeof nilai === "number") return Number.isFinite(nilai) ? nilai : null;
+  if (typeof nilai === "string" && nilai.trim() !== "") {
+    const n = Number(nilai);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/** Bulatkan 2 desimal dan jepit ke rentang 0..batas (dipakai untuk diskon). */
+export function jepitDiskon(diskon: number, batas: number): number {
+  const bulat = Math.round(diskon * 100) / 100;
+  const atas = Math.max(0, batas);
+  return Math.min(Math.max(bulat, 0), atas);
+}
+
+/**
+ * Keputusan penomoran pesanan untuk idempotensi push (murni, tanpa DB).
+ *
+ * Urutan sesuai kontrak POS:
+ *  1. `localId` cocok dengan baris yang ada  → "duplikat" (transaksi sama).
+ *  2. `noPesanan` sudah terpakai:
+ *     - payload lama tanpa `localId`, atau baris lama ber-`localId` sama → "duplikat".
+ *     - `noPesanan` bentrok tetapi `localId` BERBEDA (transaksi asli perangkat
+ *       lain) → "nomor_baru": buat pesanan dengan nomor baru dari generator server,
+ *       JANGAN buang penjualannya.
+ *  3. Selain itu → "no_pesanan_sendiri" (pakai nomor dari perangkat).
+ */
+export function keputusanNomorPesanan(
+  input: { noPesanan: string | null; localId: string | null },
+  ada: { cocokLocalId: boolean; adaNoPesanan: boolean; localIdBaris: string | null },
+): "duplikat" | "nomor_baru" | "no_pesanan_sendiri" {
+  if (input.localId && ada.cocokLocalId) return "duplikat";
+  if (!input.noPesanan) return "no_pesanan_sendiri";
+  if (!ada.adaNoPesanan) return "no_pesanan_sendiri";
+  if (!input.localId) return "duplikat"; // payload lama tanpa localId — perilaku lama
+  // localId berbeda (atau baris lama tak ber-localId) → transaksi lain, jangan hilangkan.
+  return input.localId === ada.localIdBaris ? "duplikat" : "nomor_baru";
+}
+
+/** Hasil createPesananTx — `duplicate` true bila transaksi sudah ada (tanpa tulis baru). */
+export interface CreatePesananTxResult {
+  pesanan: PesananDTO;
+  duplicate: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -378,75 +488,159 @@ export async function generateNoRetur(): Promise<string> {
 export async function createPesananTx(
   input: CreatePesananInput,
   kasir: { nama: string; username: string },
-): Promise<PesananDTO | null> {
-  const noPesanan = await withTransaction<string>(async (conn) => {
-    // Idempotensi push offline: `noPesanan` dari perangkat yang sudah tercatat
-    // tidak boleh membuat baris / mengurangi stok kedua kali — cukup balikkan
-    // nomor yang sama supaya route mengembalikan data lama.
-    const dipakai = (input.noPesanan ?? "").trim().slice(0, 32);
-    if (dipakai) {
-      const [dup] = await conn.query<RowDataPacket[]>(
-        `SELECT no_pesanan FROM pesanan WHERE no_pesanan = ? LIMIT 1`,
-        [dipakai],
+): Promise<CreatePesananTxResult | null> {
+  // Validasi & perhitungan dilakukan SEBELUM transaksi: query read-only tidak
+  // menahan koneksi transaksi (penyebab pool habis pada create paralel) dan
+  // transaksi menjadi sesingkat mungkin — hanya berisi tulis di koneksinya.
+  // Waktu transaksi asli di perangkat (bukan waktu push) — hanya dipakai bila valid.
+  const waktuTerjadi = (() => {
+    if (!input.terjadiAt) return null;
+    const d = new Date(input.terjadiAt);
+    return Number.isNaN(d.getTime()) ? null : d;
+  })();
+  // Items adalah sumber kebenaran subtotal. Bila POS mengirim `subtotal`
+  // sendiri, nilai itu hanya untuk validasi silang — selisih dicatat tetapi
+  // TIDAK menggagalkan transaksi (offline-first).
+  const subtotalItems = input.items.reduce((sum, it) => sum + it.harga * it.qty, 0);
+  const subtotalPos = angkaDari(input.subtotal);
+  if (subtotalPos != null && Math.abs(subtotalPos - subtotalItems) > 0.01) {
+    console.warn(`[pesanan] subtotal POS (${subtotalPos}) ≠ Σ items (${subtotalItems}) — memakai hitungan items.`);
+  }
+  const subtotal = subtotalItems;
+
+  // Diskon: bila POS mengirim `diskonAmount` eksplisit, NILAI ITU yang dipakai
+  // (diskon benar-benar diberikan di meja kasir — offline-first), dijepit
+  // 0..subtotal. Selain itu perilaku lama: voucher → diskon dari tabel promo.
+  // `voucher` selalu disimpan apa adanya.
+  const diskonEksplisit = angkaDari(input.diskonAmount);
+  let diskonPersen = 0;
+  let diskonAmount = 0;
+  let voucherKode: string | null = null;
+  let promoId: number | null = null;
+  if (diskonEksplisit != null) {
+    diskonAmount = jepitDiskon(diskonEksplisit, subtotal);
+    const persenPos = angkaDari(input.diskonPersen);
+    diskonPersen = persenPos != null ? Math.min(Math.max(Math.round(persenPos * 100) / 100, 0), 100) : 0;
+    voucherKode = typeof input.voucher === "string" && input.voucher.trim()
+      ? input.voucher.trim().slice(0, 50)
+      : null;
+  } else if (input.voucher) {
+    const voucherTrim = input.voucher.trim();
+    // Guard panjang kolom pesanan.voucher (VARCHAR(50)) — tolak dengan pesan
+    // jelas, bukan ER_DATA_TOO_LONG di dalam transaksi.
+    if (voucherTrim.length > 50) throw new Error("VOUCHER_INVALID:Kode voucher maksimal 50 karakter.");
+    const valid = await validatePromoVoucher(voucherTrim, subtotal);
+    if (!valid.valid || !valid.promo) {
+      throw new Error(`VOUCHER_INVALID:${valid.message}`);
+    }
+    voucherKode = valid.promo.kode;
+    promoId = valid.promo.id;
+    diskonPersen = valid.promo.tipe === "Diskon %" ? valid.promo.nilaiDiskon : 0;
+    diskonAmount = valid.promo.diskonAmount;
+  }
+  const total = subtotal - diskonAmount;
+  const uangDiterima = angkaDari(input.uangDiterima) ?? 0;
+  const kembalian = metodeBayarTunai(input.metodeBayar) ? Math.max(0, uangDiterima - total) : 0;
+  // Pembayaran parsial dari POS — disimpan bila dikirim (null untuk record lama).
+  const bulat2 = (n: number) => Math.round(n * 100) / 100;
+  const bayarTunaiPos = angkaDari(input.bayarTunai);
+  const bayarQrisPos = angkaDari(input.bayarQris);
+  const bayarTunai = bayarTunaiPos == null ? null : bulat2(Math.max(0, bayarTunaiPos));
+  const bayarQris = bayarQrisPos == null ? null : bulat2(Math.max(0, bayarQrisPos));
+  // Kunci idempotensi transaksi lokal perangkat POS (unik, lintas perangkat).
+  const localId = typeof input.localId === "string" && input.localId.trim()
+    ? input.localId.trim().slice(0, 64)
+    : null;
+
+  // Asal pesanan & relasi pelanggan commerce.
+  const asal = input.asal === "commerce" ? "commerce" : "offline";
+  const isCommerce = asal === "commerce";
+  const isKreditBayar = input.metodeBayar.trim().toLowerCase().startsWith("kredit");
+  // Status utama:
+  //  - commerce       → 'Diproses' (diproses + dikirim kurir)
+  //  - kredit (POS)   → 'Diproses' — BELUM lunas, bukan 'Selesai'
+  //  - lainnya (tunai dll) → 'Selesai'
+  const statusUtama: PesananStatus = isCommerce || isKreditBayar ? "Diproses" : "Selesai";
+
+  // Commerce WAJIB terkait pelanggan dari master (pelanggan_id), bukan input bebas.
+  let pelangganId: number | null = null;
+  if (isCommerce) {
+    if (input.pelangganId == null || !Number.isInteger(input.pelangganId)) {
+      throw new Error("PELANGGAN_REQUIRED");
+    }
+    // Validasi pelanggan terdaftar di master.
+    const existing = await getPelanggan(input.pelangganId);
+    if (!existing) throw new Error("PELANGGAN_NOT_FOUND");
+    pelangganId = existing.id;
+  }
+  // Identitas kasir untuk komisi — dibaca di luar transaksi.
+  const kasirUser = await getUserByUsername(kasir.username);
+
+  const noPesananPos = (input.noPesanan ?? "").trim().slice(0, 32) || null;
+
+  // Retry seluruh transaksi bila tabrakan unik (ER_DUP_ENTRY) — nomor baru
+  // digenerate tiap percobaan dan transaksi sebelumnya sudah di-rollback.
+  const hasil = await ulangSaatDuplikat(() => withTransaction<
+    { noPesanan: string; id: number; duplicate: boolean } | null
+  >(async (conn) => {
+    // --- Idempotensi push offline ---
+    // 1) `localId` (kunci transaksi lokal perangkat) diperiksa lebih dulu —
+    //    penjualan perangkat lain tidak pernah dianggap duplikat walau
+    //    `no_pesanan`-nya kebetulan sama (fallback device_id sama).
+    // 2) Baru fallback `no_pesanan` (perilaku lama untuk payload tanpa localId).
+    let cocokLocalId = false;
+    let adaNoPesanan = false;
+    let localIdBaris: string | null = null;
+    let noPesananBaris: string | null = null;
+    let idBaris: number | null = null;
+    if (localId) {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, no_pesanan, local_id FROM pesanan WHERE local_id = ? LIMIT 1`,
+        [localId],
       );
-      if ((dup as RowDataPacket[]).length > 0) return dipakai;
-    }
-    const generated = dipakai || (await generateNoPesanan());
-    // Waktu transaksi asli di perangkat (bukan waktu push) — hanya dipakai bila valid.
-    const waktuTerjadi = (() => {
-      if (!input.terjadiAt) return null;
-      const d = new Date(input.terjadiAt);
-      return Number.isNaN(d.getTime()) ? null : d;
-    })();
-    const subtotal = input.items.reduce((sum, it) => sum + it.harga * it.qty, 0);
-
-    // Voucher → diskon dari tabel promo (aktif, periode berlaku, kuota, minimal belanja).
-    let diskonPersen = 0;
-    let diskonAmount = 0;
-    let voucherKode: string | null = null;
-    let promoId: number | null = null;
-    if (input.voucher) {
-      const valid = await validatePromoVoucher(input.voucher, subtotal);
-      if (!valid.valid || !valid.promo) {
-        throw new Error(`VOUCHER_INVALID:${valid.message}`);
+      const r = rows[0] as { id: number; no_pesanan: string; local_id: string | null } | undefined;
+      if (r) {
+        cocokLocalId = true;
+        localIdBaris = r.local_id;
+        noPesananBaris = r.no_pesanan;
+        idBaris = r.id;
       }
-      voucherKode = valid.promo.kode;
-      promoId = valid.promo.id;
-      diskonPersen = valid.promo.tipe === "Diskon %" ? valid.promo.nilaiDiskon : 0;
-      diskonAmount = valid.promo.diskonAmount;
     }
-    const total = subtotal - diskonAmount;
-    const uangDiterima = input.uangDiterima ?? 0;
-    const kembalian = metodeBayarTunai(input.metodeBayar) ? Math.max(0, uangDiterima - total) : 0;
-
-    // Asal pesanan & relasi pelanggan commerce.
-    const asal = input.asal === "commerce" ? "commerce" : "offline";
-    const isCommerce = asal === "commerce";
-    const isKreditBayar = input.metodeBayar.trim().toLowerCase().startsWith("kredit");
-    // Status utama:
-    //  - commerce       → 'Diproses' (diproses + dikirim kurir)
-    //  - kredit (POS)   → 'Diproses' — BELUM lunas, bukan 'Selesai'
-    //  - lainnya (tunai dll) → 'Selesai'
-    const statusUtama: PesananStatus = isCommerce || isKreditBayar ? "Diproses" : "Selesai";
-
-    // Commerce WAJIB terkait pelanggan dari master (pelanggan_id), bukan input bebas.
-    let pelangganId: number | null = null;
-    if (isCommerce) {
-      if (input.pelangganId == null || !Number.isInteger(input.pelangganId)) {
-        throw new Error("PELANGGAN_REQUIRED");
+    if (!cocokLocalId && noPesananPos) {
+      const [rows] = await conn.query<RowDataPacket[]>(
+        `SELECT id, no_pesanan, local_id FROM pesanan WHERE no_pesanan = ? LIMIT 1`,
+        [noPesananPos],
+      );
+      const r = rows[0] as { id: number; no_pesanan: string; local_id: string | null } | undefined;
+      if (r) {
+        adaNoPesanan = true;
+        localIdBaris = r.local_id;
+        noPesananBaris = r.no_pesanan;
+        idBaris = r.id;
       }
-      // Validasi pelanggan terdaftar di master.
-      const existing = await getPelanggan(input.pelangganId);
-      if (!existing) throw new Error("PELANGGAN_NOT_FOUND");
-      pelangganId = existing.id;
     }
-
+    const keputusan = keputusanNomorPesanan(
+      { noPesanan: noPesananPos, localId },
+      { cocokLocalId, adaNoPesanan, localIdBaris },
+    );
+    if (keputusan === "duplikat") {
+      // Transaksi yang sama sudah tercatat — balikkan data lama tanpa tulis baru.
+      if (noPesananBaris == null || idBaris == null) return null;
+      return { noPesanan: noPesananBaris, id: idBaris, duplicate: true };
+    }
+    // Penomoran DI DALAM transaksi dengan koneksi yang sama dengan INSERT-nya,
+    // sehingga MAX+1 tidak bisa dibaca dari state berbeda oleh koneksi lain.
+    // Keputusan "nomor_baru": noPesanan bentrok dengan transaksi perangkat LAIN
+    // (localId berbeda) → pakai nomor baru dari generator server, jangan buang penjualan.
+    const generated = keputusan === "nomor_baru" || !noPesananPos
+      ? (await generateNoPesanan(conn))
+      : noPesananPos;
     const [result] = await conn.query<ResultSetHeader>(
       `INSERT INTO pesanan
         (no_pesanan, asal_pesanan, pelanggan_id, kasir_nama, kasir_username, status, metode_bayar, periode_kredit,
          voucher, diskon_persen, subtotal, diskon_amount, total, uang_diterima, kembalian, catatan,
-         cash_in, cash_out, status_pengiriman, catatan_pengiriman)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         cash_in, cash_out, status_pengiriman, catatan_pengiriman, bayar_tunai, bayar_qris, local_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         generated,
         asal,
@@ -468,6 +662,9 @@ export async function createPesananTx(
         input.cashOut != null && Number.isFinite(Number(input.cashOut)) ? Number(input.cashOut) : null,
         isCommerce ? "Menunggu Kurir" : null,
         null,
+        bayarTunai,
+        bayarQris,
+        localId,
       ],
     );
 
@@ -482,8 +679,7 @@ export async function createPesananTx(
     }
 
     // Komisi: jika kasir yang login punya akun user operasional (username sama),
-    // catat komisi sesuai aturan role user tersebut.
-    const kasirUser = await getUserByUsername(kasir.username);
+    // catat komisi sesuai aturan role user tersebut (identitas dibaca di luar transaksi).
     if (kasirUser) {
       await catatKomisiPesanan(conn, {
         userId: kasirUser.id,
@@ -552,11 +748,13 @@ export async function createPesananTx(
       }
     }
 
-    return generated;
-  });
+    return { noPesanan: generated, id: result.insertId, duplicate: false };
+  }));
+  if (!hasil) return null;
   // Baca ulang SETELAH commit — di dalam transaksi, koneksi pool lain bisa
   // membaca state pre-commit sehingga hasil tampak null/tidak berubah.
-  return getPesananByNo(noPesanan);
+  const dto = await getPesananByNo(hasil.noPesanan);
+  return dto ? { pesanan: dto, duplicate: hasil.duplicate } : null;
 }
 
 /** Kurangi qty stok satuan (pastikan tidak negatif) + catat history. */
@@ -632,19 +830,98 @@ function metodeBayarTunai(metode: string): boolean {
 // Retur (transaksi) — insert retur + retur_item, update status pesanan.
 // ---------------------------------------------------------------------------
 
+/** Error validasi retur — dipetakan route ke 422 (bukan 500). */
+export class ReturError extends Error {
+  code: "VALIDATION_ERROR";
+  details?: Record<string, string>;
+  constructor(message: string, details?: Record<string, string>) {
+    super(message);
+    this.name = "ReturError";
+    this.code = "VALIDATION_ERROR";
+    this.details = details;
+  }
+}
+
+/**
+ * Validasi item retur terhadap pesanan asli — menutup dua lubang yang membuat
+ * laporan keuangan tidak valid: (1) qty retur melebihi qty yang dibeli, dan
+ * (2) harga retur digelembungkan melebihi harga pesanan. Item yang tidak ada di
+ * pesanan juga ditolak. Menghitung juga retur sebelumnya dan item ganda dalam
+ * satu request, sehingga total retur per item tidak pernah melebihi pembelian.
+ */
+async function validasiItemRetur(
+  conn: PoolConnection,
+  pesananId: number,
+  items: CreateReturInput["items"],
+): Promise<void> {
+  const [itemRows] = await conn.query<RowDataPacket[]>(
+    `SELECT id, nama_produk, qty, harga FROM pesanan_item WHERE pesanan_id = ?`,
+    [pesananId],
+  );
+  const pesananItems = itemRows as Array<{ id: number; nama_produk: string; qty: number; harga: string | number }>;
+  const [returRows] = await conn.query<RowDataPacket[]>(
+    `SELECT ri.pesanan_item_id, ri.nama_produk, ri.qty
+     FROM retur_item ri JOIN retur_pesanan rp ON rp.id = ri.retur_id
+     WHERE rp.pesanan_id = ?`,
+    [pesananId],
+  );
+  const sudahById = new Map<number, number>();
+  const sudahByNama = new Map<string, number>();
+  for (const r of returRows as Array<{ pesanan_item_id: number | null; nama_produk: string; qty: string | number }>) {
+    const qty = Number(r.qty);
+    const nama = (r.nama_produk ?? "").trim().toLowerCase();
+    if (r.pesanan_item_id) sudahById.set(r.pesanan_item_id, (sudahById.get(r.pesanan_item_id) ?? 0) + qty);
+    if (nama) sudahByNama.set(nama, (sudahByNama.get(nama) ?? 0) + qty);
+  }
+  // Pemakaian dalam request yang sama (item ganda untuk produk sama).
+  const dipakaiById = new Map<number, number>();
+  const dipakaiByNama = new Map<string, number>();
+
+  items.forEach((it, index) => {
+    const label = `items[${index}]`;
+    const nama = (it.namaProduk ?? "").trim().toLowerCase();
+    const cocok =
+      (it.pesananItemId != null ? pesananItems.find((p) => p.id === it.pesananItemId) : undefined) ??
+      pesananItems.find((p) => p.nama_produk.trim().toLowerCase() === nama);
+    if (!cocok) {
+      throw new ReturError("Item retur tidak sesuai dengan pesanan.", { [label]: "Item tidak ditemukan pada pesanan." });
+    }
+    const kembali = Math.max(sudahById.get(cocok.id) ?? 0, sudahByNama.get(nama) ?? 0);
+    const dipakai = Math.max(dipakaiById.get(cocok.id) ?? 0, dipakaiByNama.get(nama) ?? 0);
+    const sisa = Number(cocok.qty) - kembali - dipakai;
+    if (it.qty > sisa) {
+      throw new ReturError("Qty retur melebihi jumlah pada pesanan.", { [label]: `Maksimal ${Math.max(0, sisa)}.` });
+    }
+    const hargaAsli = Number(cocok.harga);
+    if (it.harga > hargaAsli) {
+      throw new ReturError("Harga retur melebihi harga pada pesanan.", { [label]: `Maksimal ${hargaAsli}.` });
+    }
+    dipakaiById.set(cocok.id, (dipakaiById.get(cocok.id) ?? 0) + it.qty);
+    dipakaiByNama.set(nama, (dipakaiByNama.get(nama) ?? 0) + it.qty);
+  });
+}
+
 export async function createReturTx(
   noPesanan: string,
   input: CreateReturInput,
+  pencatat?: ReturPencatat,
 ): Promise<{ retur: ReturDTO; created: boolean } | null> {
-  return withTransaction(async (conn) => {
+  // Retry seluruh transaksi bila tabrakan nomor retur (ER_DUP_ENTRY) — nomor
+  // auto-generated baru digenerate tiap percobaan; bila noRetur dari POS yang
+  // bentrok, percobaan berikutnya menemukannya lewat cek idempotensi.
+  return ulangSaatDuplikat(() => withTransaction(async (conn) => {
     const [pesananRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id FROM pesanan WHERE no_pesanan = ? LIMIT 1`,
+      // FOR UPDATE: dua retur bersamaan atas pesanan yang sama diserialisasi
+      // di baris pesanan ini, sehingga validasi qty di bawah tidak bisa
+      // dilewati oleh request paralel.
+      `SELECT id FROM pesanan WHERE no_pesanan = ? LIMIT 1 FOR UPDATE`,
       [noPesanan],
     );
     const pesananId = (pesananRows as Array<{ id: number }>)[0]?.id;
     if (!pesananId) return null;
 
-    const noRetur = (input.noRetur ?? "").trim().slice(0, 32) || (await generateNoRetur());
+    // Penomoran DI DALAM transaksi dengan koneksi yang sama dengan INSERT-nya.
+    const noRetur = (input.noRetur ?? "").trim().slice(0, 32) || (await generateNoRetur(conn));
 
     // Idempotensi push offline: `noRetur` yang sudah tercatat tidak boleh
     // membuat retur / mengembalikan stok dua kali.
@@ -653,9 +930,13 @@ export async function createReturTx(
       [noRetur],
     );
     if ((dupRows as RowDataPacket[]).length > 0) {
-      const sudah = await bacaReturByNo(conn, noRetur);
+      const sudah = await bacaReturByNo(conn, noRetur, pencatat);
       return sudah ? { retur: sudah, created: false } : null;
     }
+
+    // Validasi bisnis: qty retur ≤ sisa qty pesanan, harga retur ≤ harga pesanan,
+    // dan item retur harus benar-benar ada pada pesanan (lihat validasiItemRetur).
+    await validasiItemRetur(conn, pesananId, input.items);
 
     const totalRefund = input.items.reduce((sum, it) => sum + it.harga * it.qty, 0);
 
@@ -703,13 +984,13 @@ export async function createReturTx(
 
     // Baca retur lengkap utk respons — pakai conn (koneksi transaksi) agar
     // membaca state yg belum commit, bukan pool lain.
-    const dibuat = await bacaReturByNo(conn, noRetur);
+    const dibuat = await bacaReturByNo(conn, noRetur, pencatat);
     return dibuat ? { retur: dibuat, created: true } : null;
-  });
+  }));
 }
 
 /** Baca 1 retur + itemnya (dipakai jalur create dan jalur idempotensi). */
-async function bacaReturByNo(conn: PoolConnection, noRetur: string): Promise<ReturDTO | null> {
+async function bacaReturByNo(conn: PoolConnection, noRetur: string, pencatat?: ReturPencatat): Promise<ReturDTO | null> {
   const [returRows] = await conn.query<RowDataPacket[]>(
     `SELECT r.id, r.no_retur, r.pesanan_id, r.tipe, r.alasan, r.catatan, r.total_refund, r.status, r.created_at,
             p.no_pesanan
@@ -727,6 +1008,7 @@ async function bacaReturByNo(conn: PoolConnection, noRetur: string): Promise<Ret
   return toReturDTO(
     returRow as never,
     (itemRows as RowDataPacket[]).map((r) => toReturItemDTO(r as never)),
+    pencatat,
   );
 }
 

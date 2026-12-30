@@ -1,11 +1,13 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { listStokHistory } from "@/lib/stok-service";
 
 type Ctx = { params: Promise<{ sku: string }> };
 
 /** GET /stok/[sku]/history?limit=50 — riwayat mutasi stok produk (terbaru dulu). */
 export async function GET(request: NextRequest, ctx: Ctx) {
+  const tolak = await tolakTanpaIzin(["stok","pembelian"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { sku } = await ctx.params;

@@ -1,11 +1,14 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
-import { createReturTx } from "@/lib/pesanan-service";
+import { ok, fail, requireAdminOrPosKey, tolakTanpaIzinAtauPosKey } from "@/lib/api-helpers";
+import { createReturTx, ReturError } from "@/lib/pesanan-service";
 
 type Ctx = { params: Promise<{ no: string }> };
 
 /** POST /pesanan/[no]/retur — buat retur (sebagian/semua) untuk pesanan. */
 export async function POST(request: NextRequest, ctx: Ctx) {
+  // ACL modul pesanan (Pengembalian bagian darinya); jalur POS ber-API-key tetap lolos.
+  const tolak = await tolakTanpaIzinAtauPosKey(request, ["pesanan", "commerce"]);
+  if (tolak) return tolak;
   const requester = await requireAdminOrPosKey(request);
   if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
   const { no } = await ctx.params;
@@ -62,6 +65,14 @@ export async function POST(request: NextRequest, ctx: Ctx) {
   }
 
   try {
+    // Identitas pencatat retur: dari sesi admin (jalur backoffice). Jalur POS
+    // (API key) tanpa identitas — dibiarkan kosong seperti sebelumnya.
+    const pencatat = requester.kind === "admin"
+      ? {
+          nama: requester.admin.admin.full_name || requester.admin.admin.username,
+          username: requester.admin.admin.username,
+        }
+      : undefined;
     const hasilRetur = await createReturTx(no, {
       tipe,
       alasan,
@@ -69,11 +80,14 @@ export async function POST(request: NextRequest, ctx: Ctx) {
       items,
       // Kunci idempotensi dari perangkat POS (opsional).
       noRetur: typeof b.noRetur === "string" && b.noRetur.trim() ? b.noRetur.trim() : null,
-    });
+    }, pencatat);
     if (!hasilRetur) return fail(404, "NOT_FOUND", `Pesanan ${no} tidak ditemukan.`);
     // Push ulang yang sukses (noRetur sudah tercatat) → 200; retur baru → 201.
     return ok(hasilRetur.retur, { status: hasilRetur.created ? 201 : 200 });
   } catch (error) {
+    if (error instanceof ReturError) {
+      return fail(422, "VALIDATION_ERROR", error.message, error.details);
+    }
     console.error("[pesanan/retur] error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");
   }

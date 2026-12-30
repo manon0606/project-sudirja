@@ -121,13 +121,13 @@ export default function KelolaSatuan() {
   };
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="kelola-satuan" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 py-6 md:px-8">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Kelola Satuan</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -135,7 +135,7 @@ export default function KelolaSatuan() {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               {/* Export Data */}
               <button
                 onClick={() => void handleExport()}
@@ -201,7 +201,7 @@ export default function KelolaSatuan() {
         </div>
 
         {/* Filter Section */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 py-4 md:px-8">
           <div className="relative max-w-md">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
             <input
@@ -230,7 +230,7 @@ export default function KelolaSatuan() {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-auto p-8">
+        <div className="flex-1 overflow-auto p-4 md:p-8">
           <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
             {listError && (
               <div className="px-6 py-3" style={{ backgroundColor: '#fee2e2' }}>
@@ -244,7 +244,7 @@ export default function KelolaSatuan() {
             ) : satuanData.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[640px] lg:min-w-0">
                     <thead>
                       <tr style={{ backgroundColor: '#fcfaff', borderBottom: '2px solid #e5e7eb' }}>
                         <th className="px-6 py-4 text-left">
@@ -327,7 +327,7 @@ export default function KelolaSatuan() {
                 </div>
 
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
@@ -555,7 +555,7 @@ function AddSatuanModal({ onClose, onAdd }: AddSatuanModalProps) {
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
@@ -676,7 +676,7 @@ function EditSatuanModal({ satuan, onClose, onUpdate }: EditSatuanModalProps) {
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
@@ -739,7 +739,7 @@ function DeleteConfirmModal({ title, message, onClose, onConfirm, target }: Dele
           <p style={{ color: '#1a0408' }}>{message}</p>
         </div>
 
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"

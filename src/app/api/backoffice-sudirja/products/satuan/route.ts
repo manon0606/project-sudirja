@@ -1,8 +1,9 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
 import {
   listReference,
   createReference,
+  KodeBentrokError,
   parseListParams,
   validateRefCreate,
   referenceNameExists,
@@ -10,6 +11,8 @@ import {
 } from "@/lib/products-service";
 
 export async function GET(request: NextRequest) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   try {
@@ -23,6 +26,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
+  if (tolak) return tolak;
   const admin = await requireAdmin();
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   let body: unknown;
@@ -45,6 +50,9 @@ export async function POST(request: NextRequest) {
     });
     return ok(toSatuanDTO(created), { status: 201 });
   } catch (error) {
+    if (error instanceof KodeBentrokError) {
+      return fail(409, "KODE_BENTROK", error.message);
+    }
     if (typeof error === "object" && error !== null && (error as { code?: string }).code === "ER_DUP_ENTRY") {
       return fail(409, "DUPLICATE_NAME", "Nama satuan sudah ada.");
     }

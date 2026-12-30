@@ -120,7 +120,7 @@ export function HeaderActions({ onExport, addLabel, addItems, children }: {
   children?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center justify-end gap-3">
       {onExport && <ExportButton onClick={onExport} />}
       {children}
       {addItems && addItems.length > 0 && <AddDropdown label={addLabel} items={addItems} />}

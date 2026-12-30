@@ -117,7 +117,7 @@ function SatuanRowEditor({
                   <Trash2 className="w-4 h-4" />
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block mb-1 text-xs" style={{ color: '#1a0408', opacity: 0.6 }}>
                     Kode Item (Barcode)
@@ -154,7 +154,7 @@ function SatuanRowEditor({
         <p className="text-xs mb-2" style={{ color: '#1a0408', opacity: 0.6 }}>
           Tambah satuan dengan harga dan kode item (dipakai sebagai barcode)
         </p>
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <select
             value={newSatuanKode}
             onChange={(e) => handleSatuanSelect(e.target.value)}
@@ -413,13 +413,13 @@ export default function Produk() {
   };
 
   return (
-    <div className="flex h-screen" style={{ backgroundColor: '#fcfaff' }}>
+    <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="daftar-produk" />
 
-      <div className="flex-1 flex flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-8 py-6">
-          <div className="flex items-center justify-between">
+        <div className="border-b border-gray-200 bg-white px-4 md:px-8 py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h1 style={{ color: '#000000' }}>Produk</h1>
               <p className="mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
@@ -427,7 +427,7 @@ export default function Produk() {
               </p>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               {/* Export Data Produk */}
               <button
                 onClick={() => void handleExportProducts()}
@@ -493,7 +493,7 @@ export default function Produk() {
         </div>
 
         {/* Filter Section & Bulk Actions */}
-        <div className="bg-white border-b border-gray-200 px-8 py-4">
+        <div className="bg-white border-b border-gray-200 px-4 md:px-8 py-4">
           <div className="flex flex-wrap items-center gap-4 mb-4">
             {/* Search by SKU or Name */}
             <div className="flex-1 min-w-[250px]">
@@ -534,7 +534,7 @@ export default function Produk() {
 
           {/* Bulk Actions */}
           {selectedIds.length > 0 && (
-            <div className="flex items-center gap-3 p-3 rounded-lg border-2 mb-4" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
+            <div className="flex flex-wrap items-center gap-3 p-3 rounded-lg border-2 mb-4" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
               <span style={{ color: '#1a0408' }}>
                 {selectedIds.length} produk dipilih
               </span>
@@ -577,7 +577,7 @@ export default function Produk() {
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-auto px-8 py-6">
+        <div className="flex-1 overflow-auto px-4 md:px-8 py-6">
           <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
             {listError && (
               <div className="px-6 py-3" style={{ backgroundColor: '#fee2e2' }}>
@@ -591,7 +591,7 @@ export default function Produk() {
             ) : products.length > 0 ? (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full">
+                  <table className="w-full min-w-[900px] lg:min-w-0">
                     <thead style={{ backgroundColor: '#f9fafb', borderBottom: '2px solid #e5e7eb' }}>
                       <tr>
                         <th className="px-6 py-4">
@@ -776,7 +776,7 @@ export default function Produk() {
                 </div>
 
                 {/* Pagination */}
-                <div className="border-t border-gray-200 px-6 py-4 flex items-center justify-between">
+                <div className="border-t border-gray-200 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <span style={{ color: '#1a0408', opacity: 0.7 }}>Tampilkan</span>
                     <div className="relative">
@@ -1010,7 +1010,7 @@ function ProductDetailModal({ product, onClose, onStatusChange }: ProductDetailM
           {/* Info Detail */}
           <div className="space-y-4">
             <div className="p-4 rounded-lg border border-gray-200" style={{ backgroundColor: '#f9fafb' }}>
-              <div className="grid grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div>
                   <p className="text-sm mb-1" style={{ color: '#1a0408', opacity: 0.6 }}>SKU</p>
                   <p style={{ color: '#27b446' }}>{product.sku}</p>
@@ -1048,7 +1048,7 @@ function ProductDetailModal({ product, onClose, onStatusChange }: ProductDetailM
                           {formatRupiah(s.harga)}
                         </span>
                       </div>
-                      <div className="grid grid-cols-2 gap-3 text-sm">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                         <div>
                           <span style={{ color: '#1a0408', opacity: 0.6 }}>Kode Item: </span>
                           <span style={{ color: '#1a0408', fontWeight: 500, fontFamily: 'monospace' }}>{s.kodeItem}</span>
@@ -1281,7 +1281,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
 
         {/* Content */}
         <div className="overflow-y-auto max-h-[calc(90vh-180px)] px-6 py-4">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* SKU */}
             <div>
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
@@ -1332,7 +1332,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
             </div>
 
             {/* Nama Produk (full width) */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Nama Produk <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1404,7 +1404,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
             </div>
 
             {/* Upload Gambar */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Gambar Produk
               </label>
@@ -1450,7 +1450,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
             </div>
 
             {/* Informasi per Satuan */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Informasi per Satuan <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1466,7 +1466,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
             </div>
 
             {/* Deskripsi */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Deskripsi <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1495,7 +1495,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors"
@@ -1642,7 +1642,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
 
         {/* Content */}
         <div className="overflow-y-auto max-h-[calc(90vh-180px)] px-6 py-4">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* SKU */}
             <div>
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
@@ -1693,7 +1693,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
             </div>
 
             {/* Kategori */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Kategori <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1721,7 +1721,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
             </div>
 
             {/* Nama Produk (full width) */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Nama Produk <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1742,7 +1742,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
             </div>
 
             {/* Informasi per Satuan */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Informasi per Satuan <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1758,7 +1758,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
             </div>
 
             {/* Status */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Status <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1781,7 +1781,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
             </div>
 
             {/* Upload Gambar */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Gambar Produk
               </label>
@@ -1827,7 +1827,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
             </div>
 
             {/* Deskripsi */}
-            <div className="col-span-2">
+            <div className="sm:col-span-2">
               <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>
                 Deskripsi <span style={{ color: '#e40b18' }}>*</span>
               </label>
@@ -1856,7 +1856,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors"
@@ -1938,7 +1938,7 @@ function DeleteConfirmModal({ product, onClose, onConfirm }: DeleteConfirmModalP
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
@@ -2089,7 +2089,7 @@ function BarcodePrintModal({ product, onClose }: { product: ProdukDTO; onClose: 
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors"
@@ -2473,7 +2473,7 @@ function BulkUploadModal({ onClose, onDone, satuanList, merkList, kategoriList }
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex gap-3">
+        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
           <button
             onClick={onClose}
             className="flex-1 py-3 rounded-lg border transition-colors"
