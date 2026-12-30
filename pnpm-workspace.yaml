@@ -6,6 +6,7 @@ overrides:
   cross-spawn@<7.1.2: 7.1.2
   dompurify@<3.5.2: 3.5.2
   flatted@<3.6.1: 3.6.1
+  js-yaml@>=4.0.0 <4.3.3: 4.3.3
   # Plugin ESLint lama memakai require("minimatch") sebagai fungsi.
   minimatch@3: file:./tools/minimatch-compat
   minimatch@10: 11.0.30
