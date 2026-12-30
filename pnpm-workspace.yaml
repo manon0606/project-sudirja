@@ -3,5 +3,13 @@ allowBuilds:
   sharp: false
   unrs-resolver: false
 overrides:
-  minimatch@3>brace-expansion: 1.1.21
-  minimatch@10>brace-expansion: 5.0.12
+  cross-spawn@<7.1.2: 7.1.2
+  dompurify@<3.5.2: 3.5.2
+  flatted@<3.6.1: 3.6.1
+  # Plugin ESLint lama memakai require("minimatch") sebagai fungsi.
+  minimatch@3: file:./tools/minimatch-compat
+  minimatch@10: 11.0.30
+  semver@6: ^6.3.2
+  semver@7: ^7.8.6
+  source-map-js@<1.2.2: 1.2.2
+  zod@4: ^4.6.6
