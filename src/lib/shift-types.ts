@@ -35,9 +35,10 @@ export interface RekapShiftDTO {
   totalKredit: string;
   /** Nilai refund yang sudah selesai pada jendela shift ini. */
   retur: string;
+  angsuran: string;
   kasMasuk: string;
   kasKeluar: string;
-  /** Uang yang seharusnya ada di laci: uang awal + tunai + kas masuk − kas keluar − retur. */
+  /** Uang yang seharusnya ada di laci: uang awal + tunai + angsuran + kas masuk − kas keluar − retur. */
   harapanKas: string;
 }
 

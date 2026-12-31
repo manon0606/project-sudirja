@@ -1,11 +1,10 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Search, Calendar, ArrowUpDown, ArrowUp, ArrowDown,
   X, ChevronLeft, ChevronRight, RotateCcw, Download
 } from "lucide-react";
-import { format } from "date-fns";
-import { id } from "date-fns/locale";
 import { fmtWib } from "@/lib/date-utils";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
@@ -82,7 +81,7 @@ export default function Pengembalian() {
     return () => clearTimeout(timer);
   }, [searchId]);
 
-  const load = useCallback(async () => {
+  usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -95,18 +94,16 @@ export default function Pengembalian() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDir === "desc" ? "desc" : "asc",
       });
+      if (signal.aborted) return;
       setReturns(result.items);
       setPagination(prev => ({ ...prev, total: result.pagination.total, totalPages: result.pagination.totalPages }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : "Gagal memuat data pengembalian.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, dateFrom, dateTo, sortField, sortDir, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, dateFrom, dateTo, sortField, sortDir, pagination.page, pagination.pageSize]));
 
   const hasActiveFilters = searchId || dateFrom || dateTo;
   const clearFilters = () => { setSearchId(""); setDateFrom(""); setDateTo(""); setPagination(prev => ({ ...prev, page: 1 })); };
@@ -231,7 +228,7 @@ export default function Pengembalian() {
                   value={searchId}
                   onChange={e => { setSearchId(e.target.value); setCurrentPage(1); }}
                   className="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
               </div>
             </div>
@@ -273,7 +270,7 @@ export default function Pengembalian() {
                   max={dateTo || undefined}
                   onChange={v => { setDateFrom(v); if (dateTo && v && v > dateTo) setDateTo(""); setCurrentPage(1); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
               </div>
               <div className="w-full sm:w-auto sm:flex-1">
@@ -283,7 +280,7 @@ export default function Pengembalian() {
                   min={dateFrom || undefined}
                   onChange={v => { setDateTo(v); if (dateFrom && v && v < dateFrom) setDateFrom(""); setCurrentPage(1); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
               </div>
             </div>
@@ -544,7 +541,7 @@ function ReturnDetailModal({ data, onClose }: { data: ReturDTO; onClose: () => v
                     <th className="px-4 py-3 text-left" style={{ color: '#000000' }}>Produk</th>
                     <th className="px-4 py-3 text-center" style={{ color: '#000000' }}>Qty</th>
                     <th className="px-4 py-3 text-right" style={{ color: '#000000' }}>Harga</th>
-                    <th className="px-4 py-3 text-right" style={{ color: '#000000' }}>Subtotal</th>
+                    <th className="px-4 py-3 text-right" style={{ color: '#000000' }}>Setelah diskon</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -562,9 +559,13 @@ function ReturnDetailModal({ data, onClose }: { data: ReturDTO; onClose: () => v
                   ))}
                 </tbody>
                 <tfoot>
+                  <tr>
+                    <td colSpan={3} className="px-4 py-3 text-right">Nilai retur</td>
+                    <td className="px-4 py-3 text-right">Rp {data.items.reduce((sum, i) => sum + i.subtotal, 0).toLocaleString("id-ID")}</td>
+                  </tr>
                   <tr style={{ backgroundColor: 'rgba(39,180,70,0.07)', borderTop: '2px solid #fed7aa' }}>
                     <td colSpan={3} className="px-4 py-3 text-right font-semibold" style={{ color: '#000000' }}>
-                      Total Pengembalian
+                      Dana dikembalikan
                     </td>
                     <td className="px-4 py-3 text-right font-bold" style={{ color: '#27b446', fontSize: '16px' }}>
                       Rp {data.totalRefund.toLocaleString('id-ID')}

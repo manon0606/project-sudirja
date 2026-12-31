@@ -15,11 +15,10 @@ import { api, login, registerAdmin, expectOk, expectFail, resetSession, assert }
 const ADMIN_USER = process.env.ADMIN_USER ?? "itest";
 const ADMIN_PASS = process.env.ADMIN_PASS ?? "Itest12345";
 
-let admin: { username: string };
 
 before(async () => {
   await registerAdmin({ username: ADMIN_USER, password: ADMIN_PASS, fullName: "Admin ITesT" });
-  admin = await login(ADMIN_USER, ADMIN_PASS);
+  await login(ADMIN_USER, ADMIN_PASS);
 });
 
 /** Tanggal lokal hari ini dalam format YYYY-MM-DD (sama dengan fmt() server). */

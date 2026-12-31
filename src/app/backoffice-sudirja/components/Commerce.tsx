@@ -1,4 +1,6 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
+import { ambilSemuaHalaman } from "@/lib/ekspor-halaman";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
@@ -11,8 +13,6 @@ import {
   X, ChevronLeft, ChevronRight, ChevronDown, Truck, CheckCircle,
   CheckSquare, Square, Download, MapPin, Phone, Eye
 } from "lucide-react";
-import { format } from "date-fns";
-import { id } from "date-fns/locale";
 import { fmtWib } from "@/lib/date-utils";
 
 type StatusPengiriman = "Menunggu Kurir" | "Diantar" | "Selesai";
@@ -84,7 +84,7 @@ function PilihKurirModal({ onClose, onAssign, kurirs, busy, order }: {
                 value={selected}
                 onChange={(e) => setSelected(e.target.value)}
                 className="w-full appearance-none px-4 py-3 pr-10 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 cursor-pointer"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               >
                 <option value="">-- Pilih Kurir --</option>
                 {kurirs.map((k) => (
@@ -308,7 +308,7 @@ export default function Commerce() {
     return () => clearTimeout(t);
   }, [searchId]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -324,23 +324,22 @@ export default function Commerce() {
         sortBy,
         sortOrder: sortDirection ?? undefined,
       });
+      if (signal.aborted) return;
       setOrders(result.items);
+      setSelectedOrderIds([]);
       setPagination(result.pagination);
     } catch (e) {
+      if (signal.aborted) return;
       setListError(e instanceof ApiClientError ? e.message : "Gagal memuat data commerce.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [pagination.page, pagination.pageSize, debouncedSearch, statusFilter, dateFrom, dateTo, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
+  }, [pagination.page, pagination.pageSize, debouncedSearch, statusFilter, dateFrom, dateTo, sortField, sortDirection]));
 
   // Load kurir list
   useEffect(() => {
     listKurir().then(setKurirs).catch(() => undefined);
   }, []);
-
-  useEffect(() => { setSelectedOrderIds([]); }, [orders]);
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -370,6 +369,7 @@ export default function Commerce() {
       try {
         const updated = await updatePengiriman(t.noPesanan, { kurirId, statusPengiriman: "Diantar" });
         setOrders((prev) => prev.map((o) => o.noPesanan === updated.noPesanan ? updated : o));
+        setSelectedOrderIds([]);
         setSelectedOrder((cur) => cur && cur.noPesanan === updated.noPesanan ? updated : cur);
       } catch {
         gagal.push(t.noPesanan);
@@ -393,6 +393,7 @@ export default function Commerce() {
     try {
       const updated = await updatePengiriman(order.noPesanan, { statusPengiriman: "Selesai" });
       setOrders((prev) => prev.map((o) => o.noPesanan === updated.noPesanan ? updated : o));
+      setSelectedOrderIds([]);
       setSelectedOrder((cur) => cur && cur.noPesanan === updated.noPesanan ? updated : cur);
     } catch (e) {
       setListError(e instanceof ApiClientError ? e.message : "Gagal menyelesaikan pengiriman.");
@@ -440,12 +441,19 @@ export default function Commerce() {
     setBulkBusy(false);
   };
 
+  const [exporting, setExporting] = useState(false);
   const exportData = async () => {
+    setExporting(true);
     try {
-      const result = await listPesanan({ page: 1, pageSize: 1000, asal: "commerce", search: debouncedSearch, statusPengiriman: statusFilter === "all" ? undefined : statusFilter, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined });
+      const data = await ambilSemuaHalaman((halaman) => listPesanan({
+        ...halaman, search: debouncedSearch,
+        asal: "commerce", statusPengiriman: statusFilter === "all" ? undefined : statusFilter,
+        dateFrom: dateFrom || undefined, dateTo: dateTo || undefined,
+        sortBy: sortField ?? undefined, sortOrder: sortDirection ?? undefined,
+      }));
       const headers = ["No. Pesanan", "Tanggal", "Pelanggan", "Telepon", "Alamat", "Metode Bayar", "Status Pengiriman", "Kurir", "Subtotal", "Diskon", "Total"];
       const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-      const body = result.items.map((o) => [o.noPesanan, fmtWib(o.createdAt, "dd MMM yyyy, HH:mm"), o.pelanggan?.nama ?? "", o.pelanggan?.telepon ?? "", o.pelanggan?.alamat ?? "", o.metodeBayar, o.statusPengiriman ?? "", o.kurir?.fullName ?? "", o.subtotal, o.diskonAmount, o.total].map(esc).join(","));
+      const body = data.map((o) => [o.noPesanan, fmtWib(o.createdAt, "dd MMM yyyy, HH:mm"), o.pelanggan?.nama ?? "", o.pelanggan?.telepon ?? "", o.pelanggan?.alamat ?? "", o.metodeBayar, o.statusPengiriman ?? "", o.kurir?.fullName ?? "", o.subtotal, o.diskonAmount, o.total].map(esc).join(","));
       const blob = new Blob(["\uFEFF", [headers.join(","), ...body].join("\n")], { type: "text/csv;charset=utf-8" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -453,7 +461,9 @@ export default function Commerce() {
       a.click();
       URL.revokeObjectURL(a.href);
     } catch (e) {
-      setListError(e instanceof ApiClientError ? e.message : "Gagal export data commerce.");
+      setListError(e instanceof Error ? e.message : "Gagal export data commerce.");
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -469,8 +479,6 @@ export default function Commerce() {
   const rangeStart = pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.pageSize + 1;
   const rangeEnd = Math.min(pagination.page * pagination.pageSize, pagination.total);
 
-
-
   return (
     <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>
       <AdminSidebar activePage="commerce" />
@@ -485,7 +493,7 @@ export default function Commerce() {
                 Kelola pesanan dari toko online & proses pengiriman
               </p>
             </div>
-            <button onClick={() => void exportData()}
+            <button disabled={exporting} aria-busy={exporting} onClick={() => void exportData()}
               className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
               style={{ borderColor: '#27b446', color: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}
               title="Export seluruh data commerce (CSV)">
@@ -506,7 +514,7 @@ export default function Commerce() {
                 value={searchId}
                 onChange={(e) => setSearchId(e.target.value)}
                 className="w-full pl-10 pr-10 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               />
               {searchId && (
                 <button onClick={() => setSearchId("")}
@@ -521,7 +529,7 @@ export default function Commerce() {
             <div className="relative">
               <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPagination((p) => ({ ...p, page: 1 })); }}
                 className="appearance-none pl-4 pr-10 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 cursor-pointer"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}>
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}>
                 <option value="all">Semua Status</option>
                 {STATUS_PENGIRIMAN.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
@@ -552,14 +560,14 @@ export default function Commerce() {
                 <DatePicker value={dateFrom} max={dateTo || undefined}
                   onChange={(v) => { setDateFrom(v); if (dateTo && v && v > dateTo) setDateTo(""); setPagination((p) => ({ ...p, page: 1 })); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any} />
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }} />
               </div>
               <div className="w-full sm:w-auto sm:flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Sampai Tanggal</label>
                 <DatePicker value={dateTo} min={dateFrom || undefined}
                   onChange={(v) => { setDateTo(v); if (dateFrom && v && v < dateFrom) setDateFrom(""); setPagination((p) => ({ ...p, page: 1 })); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any} />
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }} />
               </div>
             </div>
           )}
@@ -686,7 +694,7 @@ export default function Commerce() {
                     <div className="relative">
                       <select value={pagination.pageSize} onChange={(e) => { setPagination((p) => ({ ...p, pageSize: Number(e.target.value), page: 1 })); }}
                         className="appearance-none pl-3 pr-8 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 cursor-pointer"
-                        style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}>
+                        style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}>
                         <option value={10}>10</option><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option>
                       </select>
                       <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" style={{ color: '#1a0408', opacity: 0.6 }} />

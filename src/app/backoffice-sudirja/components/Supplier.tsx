@@ -1,5 +1,6 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePemuatan } from "./usePemuatan";
+import { useCallback, useMemo, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
 import { ApiClientError } from "@/lib/api-client";
@@ -7,7 +8,8 @@ import {
   bulkCreateSupplier, createSupplier, deleteSupplier, downloadSupplierCsv,
   listSupplier, updateSupplier,
 } from "@/lib/supplier-api";
-import { parseCsv, statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
+import { parseCsv } from "@/lib/csv";
+import { statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
 import BulkUploadModal, { type BulkUploadOutcome } from "./BulkUploadModal";
 import type { CreateSupplierInput, SupplierDTO } from "@/lib/supplier-types";
 import {
@@ -72,7 +74,7 @@ interface SupplierFormProps {
 
 function SupplierForm({ title, subtitle, value, onChange, onSubmit, onClose, busy, error }: SupplierFormProps) {
   const set = (key: keyof CreateSupplierInput, next: unknown) => onChange({ ...value, [key]: next } as CreateSupplierInput);
-  const inputStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' } as any;
+  const inputStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' };
   const iCls = "w-full px-4 py-3 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 text-sm";
   const monoCls = `${iCls} font-mono`;
   const selectCls = `${iCls} appearance-none pr-8 cursor-pointer`;
@@ -332,7 +334,7 @@ export default function Supplier() {
   const [busy, setBusy] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const result = await listSupplier({
@@ -340,17 +342,17 @@ export default function Supplier() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection ?? undefined,
       });
+      if (signal.aborted) return;
       setItems(result.items);
+      setSelected(new Set());
       setTotal(result.pagination.total);
       setTotalPages(result.pagination.totalPages);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat data supplier.");
-    } finally { setLoading(false); }
-  }, [page, itemsPerPage, search, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setSelected(new Set()); }, [items]);
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, [page, itemsPerPage, search, sortField, sortDirection]));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -507,7 +509,7 @@ export default function Supplier() {
   const rangeStart = total === 0 ? 0 : (page - 1) * itemsPerPage + 1;
   const rangeEnd = Math.min(page * itemsPerPage, total);
   const activeCount = items.filter((s) => s.isActive).length;
-  const ringStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' } as any;
+  const ringStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' };
 
   return (
     <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>

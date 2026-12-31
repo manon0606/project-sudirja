@@ -1,5 +1,6 @@
 "use client";
 
+import { usePemuatan } from "../components/usePemuatan";
 import { useCallback, useEffect, useState } from "react";
 import AdminSidebar, { firstAllowedPath } from "../components/AdminSidebar";
 import { useUser } from "../components/useUser";
@@ -54,19 +55,19 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setError("");
     try {
-      setData(await getDashboard(range));
+      const data = await getDashboard(range);
+      if (signal.aborted) return;
+      setData(data);
     } catch {
-      setError("Gagal memuat data dashboard.");
+      if (!signal.aborted) setError("Gagal memuat data dashboard.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [range]);
-
-  useEffect(() => { void load(); }, [load]);
+  }, [range]));
 
   const s = data?.summary;
   const st = data?.statusHariIni;

@@ -17,13 +17,12 @@ const ADMIN_PASS = process.env.ADMIN_PASS ?? "Itest12345";
 const PESAN_AKSES = "Hanya superadmin yang dapat mengakses settings API key.";
 const PESAN_UBAH = "Hanya superadmin yang dapat mengubah settings API key.";
 
-let admin: { username: string };
 /** Nilai awal isOnline — dipulihkan di akhir (dan di after() sebagai jaring pengaman). */
 let isOnlineAwal: boolean | null = null;
 
 before(async () => {
   await registerAdmin({ username: ADMIN_USER, password: ADMIN_PASS, fullName: "Admin ITesT" });
-  admin = await login(ADMIN_USER, ADMIN_PASS);
+  await login(ADMIN_USER, ADMIN_PASS);
   const awal = expectOk(await api("GET", "/settings"), 200, "settings awal");
   isOnlineAwal = Boolean(awal.isOnline);
 });

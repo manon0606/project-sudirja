@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { bulkCreateOngkir } from "@/lib/ongkir-service";
 
 export async function POST(request: NextRequest) {

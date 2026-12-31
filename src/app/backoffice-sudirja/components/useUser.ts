@@ -1,5 +1,6 @@
 "use client";
 
+import { PROFILE_KEY } from "@/lib/browser-session";
 import { useSyncExternalStore } from "react";
 
 export type AccessUser = {
@@ -18,10 +19,10 @@ export type AccessUser = {
 const DEFAULT_USER: AccessUser = {
   username: "",
   fullName: "",
-  role: "superadmin",
-  roleLabel: "Super Admin",
+  role: "",
+  roleLabel: "",
   permissions: [],
-  isSuperadmin: true,
+  isSuperadmin: false,
   adminId: 0,
 };
 
@@ -36,7 +37,7 @@ let cachedUser: AccessUser = DEFAULT_USER;
 function readUser(): AccessUser {
   let raw: string;
   try {
-    raw = localStorage.getItem("sudirja-user") || localStorage.getItem("user") || "{}";
+    raw = localStorage.getItem(PROFILE_KEY) || "{}";
   } catch {
     return DEFAULT_USER;
   }
@@ -45,7 +46,7 @@ function readUser(): AccessUser {
 
   try {
     const parsed = JSON.parse(raw);
-    const role = typeof parsed.role === "string" && parsed.role ? parsed.role : "superadmin";
+    const role = typeof parsed.role === "string" && parsed.role ? parsed.role : "";
     cachedUser = {
       username: parsed.username || "",
       fullName: parsed.fullName || "",

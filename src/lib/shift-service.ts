@@ -97,17 +97,25 @@ async function ambilShift(kode: string): Promise<ShiftRow | null> {
  */
 export async function hitungRekap(shiftId: number, cashierUsername: string, openedAt: Date | string, closedAt: Date | string | null, openingBalance: unknown): Promise<RekapShiftDTO> {
   const mulai = new Date(openedAt);
+  const { rows: [shift] } = await query<RowDataPacket[]>("SELECT kode FROM shift WHERE id = ?", [shiftId]);
+  if (!shift) throw new Error("Shift tidak ditemukan.");
   const selesai = closedAt ? new Date(closedAt) : new Date();
 
   const { rows: jualRows } = await query<(RowDataPacket & { jumlah_transaksi: number; total_penjualan: string; total_tunai: string; total_kredit: string })[]>(
     `SELECT COUNT(*) AS jumlah_transaksi,
             COALESCE(SUM(p.total), 0) AS total_penjualan,
-            COALESCE(SUM(CASE WHEN LOWER(p.metode_bayar) = 'tunai' THEN p.total ELSE 0 END), 0) AS total_tunai,
+            COALESCE(SUM(CASE
+              WHEN LOWER(p.metode_bayar) LIKE 'kredit%' THEN 0
+              WHEN p.bayar_tunai IS NOT NULL THEN LEAST(p.total, GREATEST(0, p.bayar_tunai))
+              WHEN p.bayar_qris IS NOT NULL THEN LEAST(p.total, GREATEST(0, p.total - p.bayar_qris))
+              WHEN LOWER(p.metode_bayar) = 'tunai' THEN p.total
+              WHEN LOWER(p.metode_bayar) LIKE 'parsial%' THEN LEAST(p.total, GREATEST(0, COALESCE(p.uang_diterima, 0)))
+              ELSE 0 END), 0) AS total_tunai,
             COALESCE(SUM(CASE WHEN LOWER(p.metode_bayar) LIKE 'kredit%' THEN p.total ELSE 0 END), 0) AS total_kredit
      FROM pesanan p
-     WHERE p.kasir_username = ? AND p.created_at >= ? AND p.created_at < ?
+     WHERE (p.kode_shift = ? OR (p.kode_shift IS NULL AND p.kasir_username = ? AND p.created_at >= ? AND p.created_at < ?))
        AND p.status <> 'Dibatalkan'`,
-    [cashierUsername, mulai, selesai],
+    [shift.kode, cashierUsername, mulai, selesai],
   );
   const j = jualRows[0];
 
@@ -115,11 +123,17 @@ export async function hitungRekap(shiftId: number, cashierUsername: string, open
     `SELECT COALESCE(SUM(r.total_refund), 0) AS retur
      FROM retur_pesanan r
      JOIN pesanan p ON p.id = r.pesanan_id
-     WHERE p.kasir_username = ? AND r.created_at >= ? AND r.created_at < ?
+     WHERE (r.kode_shift = ? OR (r.kode_shift IS NULL AND p.kasir_username = ? AND r.created_at >= ? AND r.created_at < ?))
        AND r.status = 'Selesai'`,
-    [cashierUsername, mulai, selesai],
+    [shift.kode, cashierUsername, mulai, selesai],
   );
 
+  const { rows: [kredit] } = await query<RowDataPacket[]>(
+    `SELECT COALESCE(SUM(jumlah), 0) AS angsuran FROM kredit_pembayaran
+     WHERE kode_shift = ? OR (kode_shift IS NULL AND dicatat_oleh = ? AND created_at >= ? AND created_at < ?)`,
+    [shift.kode, cashierUsername, mulai, selesai],
+  );
+  const angsuran = Number(kredit.angsuran);
   const { rows: kasRows } = await query<(RowDataPacket & { kas_masuk: string; kas_keluar: string })[]>(
     `SELECT COALESCE(SUM(CASE WHEN tipe = 'masuk' THEN jumlah ELSE 0 END), 0) AS kas_masuk,
             COALESCE(SUM(CASE WHEN tipe = 'keluar' THEN jumlah ELSE 0 END), 0) AS kas_keluar
@@ -133,7 +147,7 @@ export async function hitungRekap(shiftId: number, cashierUsername: string, open
   const retur = Number(retRows[0].retur);
   const kasMasuk = Number(kasRows[0].kas_masuk);
   const kasKeluar = Number(kasRows[0].kas_keluar);
-  const harapanKas = Number(openingBalance ?? 0) + totalTunai + kasMasuk - kasKeluar - retur;
+  const harapanKas = Number(openingBalance ?? 0) + totalTunai + angsuran + kasMasuk - kasKeluar - retur;
 
   return {
     jumlahTransaksi: Number(j.jumlah_transaksi),
@@ -142,6 +156,7 @@ export async function hitungRekap(shiftId: number, cashierUsername: string, open
     totalNonTunai: uang(totalPenjualan - totalTunai - totalKredit),
     totalKredit: uang(totalKredit),
     retur: uang(retur),
+    angsuran: uang(angsuran),
     kasMasuk: uang(kasMasuk),
     kasKeluar: uang(kasKeluar),
     harapanKas: uang(harapanKas),
@@ -225,11 +240,22 @@ export async function tutupShift(input: TutupShiftInput): Promise<ShiftDTO> {
   }
 
   const closing = uang(input.closingBalance);
+  // POS offline dapat mengirim penutupan setelah shift berikutnya dimulai.
+  const waktuTutup = input.closedAt ? new Date(input.closedAt) : new Date();
+  if (!Number.isFinite(waktuTutup.getTime())) throw new Error("Waktu tutup shift tidak valid.");
+  // Samakan presisi dengan opened_at dan closed_at sesuai pembulatan server MySQL.
+  const { rows } = await query<(RowDataPacket & { tutup: Date })[]>(
+    "SELECT CAST(? AS DATETIME) AS tutup", [waktuTutup],
+  );
+  const closedAt = rows[0].tutup;
+  if (closedAt < new Date(baris.opened_at)) {
+    throw new Error("Waktu tutup shift tidak valid.");
+  }
   const rekap = await hitungRekap(
     baris.id,
     baris.cashier_username,
     baris.opened_at,
-    baris.closed_at,
+    closedAt,
     baris.opening_balance,
   );
   const setoran = input.setoran?.trim() ? uang(input.setoran) : rekap.harapanKas;
@@ -246,7 +272,7 @@ export async function tutupShift(input: TutupShiftInput): Promise<ShiftDTO> {
       selisih,
       input.catatan?.trim().slice(0, 255) || null,
       clientRef,
-      input.closedAt ? new Date(input.closedAt) : new Date(),
+      closedAt,
       baris.id,
     ],
   );
@@ -265,13 +291,20 @@ export async function catatKas(input: ShiftKasInput): Promise<ShiftKasDTO> {
   if (!clientRef) throw new Error("clientRef wajib diisi.");
   const baris = await ambilShift(input.kode.trim());
   if (!baris) throw new Error(`Shift ${input.kode} tidak ditemukan.`);
-  if (baris.status === "Tutup") throw new Error(`Shift ${baris.kode} sudah ditutup.`);
-
   const { rows: sudah } = await query<ShiftKasRow[]>(
-    `SELECT id, tipe, jumlah, catatan, dicatat_oleh, occurred_at FROM shift_kas WHERE client_ref = ? LIMIT 1`,
+    `SELECT id, shift_id, tipe, jumlah, catatan, dicatat_oleh, occurred_at FROM shift_kas WHERE client_ref = ? LIMIT 1`,
     [clientRef],
   );
-  if (sudah[0]) return toKasDTO(sudah[0]);
+  const lama = sudah[0];
+  if (lama) {
+    if (lama.shift_id !== baris.id || lama.tipe !== input.tipe || Number(lama.jumlah) !== Number(input.jumlah)
+      || lama.dicatat_oleh !== input.dicatatOleh.trim().slice(0, 100)
+      || lama.catatan !== (input.catatan?.trim().slice(0, 255) || null)) {
+      throw new Error("clientRef sudah dipakai untuk transaksi kas berbeda.");
+    }
+    return toKasDTO(lama);
+  }
+  if (baris.status === "Tutup") throw new Error(`Shift ${baris.kode} sudah ditutup.`);
 
   if (!["masuk", "keluar"].includes(input.tipe)) throw new Error("Tipe kas harus 'masuk' atau 'keluar'.");
   const jumlah = Number(input.jumlah);

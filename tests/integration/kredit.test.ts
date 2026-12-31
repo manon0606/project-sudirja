@@ -305,3 +305,43 @@ test("TC-PESANKREDIT-11 angsuran dgn clientRef sama bersifat idempoten (tidak di
   assert.equal(data2.sisa, 85000, "sisa tidak berkurang dua kali");
   assert.equal(data2.pembayaran.length, 1, "riwayat tetap 1 elemen");
 });
+
+test("retur kredit mengurangi sisa lebih dulu, pelunasan paralel dan retry tetap aman", async () => {
+  const { noPesanan } = await buatKredit();
+  const retur = (qty: number) => api("POST", `/pesanan/${noPesanan}/retur`, {
+    tipe: "sebagian", alasan: "uji kredit", items: [{ namaProduk: ctx.namaProduk, harga: 25000, qty }],
+  });
+  expectOk(await angsur(noPesanan, 40000), 200, "angsuran pertama");
+  assert.equal(expectOk(await retur(2), 201, "kurangi utang").totalRefund, 0);
+  const laporan = expectOk(await api("GET", "/laporan"), 200, "laporan setelah retur");
+  const piutang = laporan.rincian.piutang.find((p: { noPesanan: string }) => p.noPesanan === noPesanan);
+  assert.equal(piutang?.sisaPiutang, 10000);
+  assert.equal((await angsur(noPesanan, 10001)).status, 422);
+  const refs = [uidUji("pay"), uidUji("pay")];
+  const bayar = (clientRef: string) => angsur(noPesanan, 10000, { clientRef });
+  const hasil = await Promise.all(refs.map(bayar));
+  assert.deepEqual(hasil.map(r => r.status).sort(), [200, 422]);
+  const ulang = expectOk(await bayar(refs[hasil.findIndex(r => r.status === 200)]), 200, "retry");
+  assert.equal(ulang.pembayaran.length, 2);
+  assert.equal(expectOk(await retur(2), 201, "kembalikan dana").totalRefund, 50000);
+  const akhir = expectOk(await api("GET", `/pesanan/kredit/${noPesanan}`), 200, "saldo akhir");
+  assert.equal(akhir.sisa, 0);
+  assert.equal(akhir.total, 0);
+  assert.equal(akhir.status, "Dikembalikan");
+});
+
+test("perubahan cicilan atau retur setelah pratinjau membatalkan konfirmasi lama", async () => {
+  const { noPesanan } = await buatKredit(4, 25000);
+  const path = `/pesanan/${noPesanan}`;
+  const retur = (refundPratinjau: number) => api("POST", path + "/retur", {
+    tipe: "sebagian", alasan: "uji pratinjau", refundPratinjau, qtyReturSebelumnya: 0,
+    items: [{ namaProduk: ctx.namaProduk, harga: 25000, qty: 1 }],
+  });
+  expectOk(await angsur(noPesanan, 90000), 200, "cicilan dari kasir lain");
+  assert.equal((await retur(0)).status, 422);
+  assert.equal(expectOk(await retur(15000), 201, "pratinjau baru").totalRefund, 15000);
+  assert.equal((await retur(25000)).status, 422, "riwayat lama walau nominal sesuai");
+  const detail = expectOk(await api("GET", path + "?retur=1"), 200, "riwayat akhir");
+  assert.equal(detail.riwayatRetur.nilai, 25000);
+  assert.equal(detail.riwayatRetur.refund, 15000);
+});

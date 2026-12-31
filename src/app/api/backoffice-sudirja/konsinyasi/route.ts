@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createKonsinyasi, listKonsinyasi, parseListParams, validateKonsinyasi } from "@/lib/konsinyasi-service";
 import type { CreateKonsinyasiInput } from "@/lib/konsinyasi-types";
 

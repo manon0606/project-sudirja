@@ -1,5 +1,6 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { usePemuatan } from "./usePemuatan";
+import { useCallback, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import { ApiClientError } from "@/lib/api-client";
 import { getSettings, regenerateApiKey, setOnline } from "@/lib/settings-api";
@@ -19,22 +20,22 @@ export default function Settings() {
   const [showNewKey, setShowNewKey] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const load = useCallback(async () => {
+  usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const s = await getSettings();
+      if (signal.aborted) return;
       setIsOnline(s.isOnline);
       setApiKeyHint(s.apiKeyHint);
       setHasApiKey(s.hasApiKey);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat pengaturan.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
+  }, []));
 
   const flashSaved = () => {
     setSaved(true);
@@ -148,7 +149,7 @@ export default function Settings() {
                       style={{
                         backgroundColor: isOnline ? '#27b446' : 'rgba(26, 4, 8, 0.2)',
                         '--tw-ring-color': '#27b446'
-                      } as any}
+                      }}
                     >
                       <span
                         className="inline-block h-6 w-6 transform rounded-full bg-white transition-transform shadow-md"

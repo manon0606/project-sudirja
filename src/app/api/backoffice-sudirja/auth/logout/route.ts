@@ -1,13 +1,11 @@
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
-import { deleteSession, clearSessionCookie } from "@/lib/auth";
+import { ok, fail } from "@/lib/api-helpers";
+import { deleteSession, clearSessionCookie, readSessionToken } from "@/lib/auth";
 
 /** Idempotent: succeeds and clears the cookie even without a valid session. */
 export async function POST() {
   try {
-    const current = await requireAdmin();
-    if (current) {
-      await deleteSession(current.token);
-    }
+    const token = await readSessionToken();
+    if (token) await deleteSession(token);
     await clearSessionCookie();
     return ok({ message: "Logout berhasil." });
   } catch (error) {

@@ -14,7 +14,7 @@ function qs(p: PengirimanListParams): string {
   return q.toString();
 }
 
-/** GET /api/backoffice-sudirja/pengiriman — daftar pengiriman (lazy-backfill). */
+/** GET /api/backoffice-sudirja/pengiriman — daftar pengiriman. */
 export function listPengiriman(params: PengirimanListParams = {}): Promise<PengirimanListResponse> {
   const q = qs(params);
   return apiFetch(`/api/backoffice-sudirja/pengiriman${q ? `?${q}` : ""}`);

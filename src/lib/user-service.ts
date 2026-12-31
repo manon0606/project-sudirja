@@ -350,6 +350,9 @@ export function mapUserMutationError(
 ): { status: number; code: UserErrorCode; message: string } | null {
   const msg = e instanceof Error ? e.message : "";
   const codeDb = typeof e === "object" && e !== null ? (e as { code?: string }).code : undefined;
+  if (msg === "SUPERADMIN_REQUIRED") {
+    return { status: 403, code: "UNAUTHORIZED", message: "Hanya superadmin yang dapat mengelola akun superadmin." };
+  }
   if (msg === "USERNAME_TAKEN" || codeDb === "ER_DUP_ENTRY") {
     return { status: 409, code: "USERNAME_TAKEN", message: "Username sudah digunakan." };
   }
@@ -362,8 +365,9 @@ export function mapUserMutationError(
   return null;
 }
 
-export async function createUser(input: CreateUserInput): Promise<UserDTO> {
+export async function createUser(input: CreateUserInput, isSuperadmin: boolean): Promise<UserDTO> {
   const userId = await withTransaction<number>(async (conn) => {
+    if (!isSuperadmin && input.role === "superadmin") throw new Error("SUPERADMIN_REQUIRED");
     await ensureRoleExists(conn, input.role);
     const taken = await credentialsTaken(conn, input.username, input.email ?? null);
     if (taken.username) throw new Error("USERNAME_TAKEN");
@@ -391,12 +395,13 @@ export async function createUser(input: CreateUserInput): Promise<UserDTO> {
   return created;
 }
 
-export async function updateUser(id: number, input: UpdateUserInput): Promise<UserDTO | null> {
+export async function updateUser(id: number, input: UpdateUserInput, isSuperadmin: boolean): Promise<UserDTO | null> {
   const updated = await withTransaction<boolean>(async (conn) => {
-    const [currentRows] = await conn.query<RowDataPacket[]>(`SELECT id, admin_id, username, role FROM users WHERE id = ? LIMIT 1`, [id]);
+    const [currentRows] = await conn.query<RowDataPacket[]>(`SELECT id, admin_id, username, role FROM users WHERE id = ? LIMIT 1 FOR UPDATE`, [id]);
     const cur = currentRows[0] as { id: number; admin_id: number | null; username: string; role: string } | undefined;
     if (!cur) return false;
 
+    if (!isSuperadmin && (cur.role === "superadmin" || input.role === "superadmin")) throw new Error("SUPERADMIN_REQUIRED");
     if (input.role !== undefined) {
       await ensureRoleExists(conn, input.role);
     }
@@ -435,11 +440,12 @@ export async function updateUser(id: number, input: UpdateUserInput): Promise<Us
   return getUser(id);
 }
 
-export async function deleteUser(id: number): Promise<boolean> {
+export async function deleteUser(id: number, isSuperadmin: boolean): Promise<boolean> {
   return withTransaction(async (conn) => {
-    const [currentRows] = await conn.query<RowDataPacket[]>("SELECT admin_id FROM users WHERE id = ? LIMIT 1", [id]);
+    const [currentRows] = await conn.query<RowDataPacket[]>("SELECT admin_id, role FROM users WHERE id = ? LIMIT 1 FOR UPDATE", [id]);
     const cur = currentRows[0] as { admin_id: number | null } | undefined;
     if (!cur) return false;
+    if (!isSuperadmin && currentRows[0].role === "superadmin") throw new Error("SUPERADMIN_REQUIRED");
     // Hapus user profil dulu (affectedRows benar), lalu akun login (admins).
     // FK users.admin_id → admins CASCADE, jadi hapus user lebih dulu aman.
     const [result] = await conn.query<ResultSetHeader>("DELETE FROM users WHERE id = ?", [id]);
@@ -450,7 +456,7 @@ export async function deleteUser(id: number): Promise<boolean> {
   });
 }
 
-export async function bulkCreateUsers(rows: CreateUserInput[]): Promise<BulkUserResult> {
+export async function bulkCreateUsers(rows: unknown[], isSuperadmin: boolean): Promise<BulkUserResult> {
   return withTransaction(async (conn) => {
     let success = 0;
     const failures: BulkUserResult["failures"] = [];
@@ -458,10 +464,16 @@ export async function bulkCreateUsers(rows: CreateUserInput[]): Promise<BulkUser
       const parsed = validateCreate(rows[index]);
       const raw = rows[index] as unknown as Record<string, unknown>;
       if (!parsed.ok || !parsed.data) {
-        failures.push({ row: index + 1, username: String(raw.username ?? ""), message: Object.values(parsed.details ?? {})[0] ?? "Data tidak valid." });
+        failures.push({ row: index + 1, username: String(raw?.username ?? ""), message: Object.values(parsed.details ?? {})[0] ?? "Data tidak valid." });
         continue;
       }
       const data = parsed.data as CreateUserInput;
+      if (!isSuperadmin && data.role === "superadmin") {
+        failures.push({ row: index + 1, username: data.username, message: "Hanya superadmin yang dapat membuat superadmin." });
+        continue;
+      }
+      // Kegagalan profil hanya membatalkan pasangan akun/profil pada baris ini.
+      await conn.query("SAVEPOINT user_row");
       try {
         await ensureRoleExists(conn, data.role);
         const passwordHash = bcrypt.hashSync(data.password, BCRYPT_COST);
@@ -477,6 +489,7 @@ export async function bulkCreateUsers(rows: CreateUserInput[]): Promise<BulkUser
         );
         success++;
       } catch (error) {
+        await conn.query("ROLLBACK TO SAVEPOINT user_row");
         const code = typeof error === "object" && error !== null && "code" in error ? String((error as { code: unknown }).code) : "";
         const msg = error instanceof Error ? error.message : "";
         let message = "Gagal menyimpan user.";

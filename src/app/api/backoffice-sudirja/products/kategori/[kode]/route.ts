@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { ok, fail, tolakTanpaIzin } from "@/lib/api-helpers";
 import {
   getReferenceByKode,
   updateReference,
@@ -24,8 +24,6 @@ async function kodeKategori(ctx: Ctx): Promise<{ kode: string } | { error: Retur
 export async function PATCH(request: NextRequest, ctx: Ctx) {
   const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const hasil = await kodeKategori(ctx);
   if ("error" in hasil) return hasil.error;
   const kode = hasil.kode; // Next 16: params is async
@@ -58,8 +56,6 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
 export async function DELETE(_request: NextRequest, ctx: Ctx) {
   const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const hasil = await kodeKategori(ctx);
   if ("error" in hasil) return hasil.error;
   const kode = hasil.kode;

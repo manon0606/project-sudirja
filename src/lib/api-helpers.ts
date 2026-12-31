@@ -1,7 +1,6 @@
 import "server-only";
 
 import { NextResponse } from "next/server";
-import { headers } from "next/headers";
 import type { AuthErrorCode } from "@/lib/auth-types";
 import type { ProductErrorCode } from "@/lib/product-types";
 import type { StokErrorCode } from "@/lib/stok-types";
@@ -30,8 +29,8 @@ import { verifyDeviceToken } from "@/lib/device-service";
 async function posKeySah(request: Request): Promise<boolean> {
   const apiKey = request.headers.get("x-api-key");
   if (!apiKey) return false;
-  if ((await verifyPosApiKey(apiKey)).valid) return true;
-  return verifyDeviceToken(apiKey);
+  const { valid, isOnline } = await verifyPosApiKey(apiKey);
+  return isOnline && (valid || await verifyDeviceToken(apiKey));
 }
 
 export type ApiErrorCode = AuthErrorCode | ProductErrorCode | StokErrorCode | PromoErrorCode | PesananErrorCode | UserErrorCode | KomisiErrorCode | SettingsErrorCode | OngkirErrorCode | PelangganErrorCode | SupplierErrorCode | KonsinyasiErrorCode | PembelianErrorCode | PengirimanErrorCode | TarikTunaiErrorCode | PengeluaranErrorCode | ModalAwalErrorCode | LaporanErrorCode | DashboardErrorCode | PosErrorCode;
@@ -54,99 +53,70 @@ export function fail(
   );
 }
 
-/** Resolve the authenticated admin for a route handler, or null. */
-export async function requireAdmin(): Promise<CurrentAdmin | null> {
+type Gagal = { error: NextResponse };
+type Izin = string | string[];
+
+function gagalVerifikasi(): Gagal {
+  // Jangan kirim detail kueri, kredensial, atau alasan internal ke klien.
+  console.error("[auth] Pemeriksaan akses tidak tersedia.");
+  return { error: fail(503, "INTERNAL_ERROR", "Pemeriksaan akses sementara tidak tersedia. Coba lagi nanti.") };
+}
+
+/** Null hanya untuk sesi kosong/kedaluwarsa atau akun yang tidak lagi sah. */
+export async function bacaSesi(): Promise<{ admin: CurrentAdmin | null } | Gagal> {
   try {
-    return await getCurrentAdmin();
+    return { admin: await getCurrentAdmin() };
   } catch {
-    // Database unreachable or session lookup failed — treat as unauthenticated
-    // at this layer; the handler logs and maps real failures to 500.
-    return null;
+    return gagalVerifikasi();
   }
 }
 
-/** Siapa pemanggil route: admin backoffice (cookie) atau aplikasi POS (API key). */
+function periksaIzin(admin: CurrentAdmin, fitur: Izin): Gagal | null {
+  const daftar = Array.isArray(fitur) ? fitur : [fitur];
+  if (admin.isSuperadmin || daftar.some(kode => admin.permissions.includes(kode))) return null;
+  return { error: fail(403, "UNAUTHORIZED", "Anda tidak memiliki akses ke fitur ini.") };
+}
+
+/** Kembalikan identitas dari pemeriksaan yang sama untuk pencatatan mutasi. */
+export async function adminDenganIzin(fitur: Izin): Promise<{ admin: CurrentAdmin } | Gagal> {
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi;
+  const { admin } = sesi;
+  if (!admin) return { error: fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.") };
+  return periksaIzin(admin, fitur) ?? { admin };
+}
+
+export async function tolakTanpaIzin(fitur: Izin): Promise<NextResponse | null> {
+  const result = await adminDenganIzin(fitur);
+  return "error" in result ? result.error : null;
+}
+
 export type Requester =
   | { kind: "admin"; admin: CurrentAdmin }
   | { kind: "pos" };
 
-/**
- * Guard ganda untuk route yang dipakai backoffice DAN aplikasi POS.
- * Cookie admin berlaku apa adanya; selain itu coba API key POS dari header
- * `X-API-Key` (sah hanya saat mode online di Settings aktif).
- */
-export async function requireAdminOrPosKey(request: Request): Promise<Requester | null> {
+/** Cookie admin sah selalu mengikuti ACL. Jalur POS hanya untuk pemanggil tanpa sesi admin. */
+export async function requireAdminOrPosKey(
+  request: Request,
+  fitur?: Izin,
+  pesan = "Sesi tidak valid atau API key POS tidak sah.",
+): Promise<Requester | Gagal> {
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi;
+  const { admin } = sesi;
+  if (admin) {
+    const ditolak = fitur === undefined ? null : periksaIzin(admin, fitur);
+    return ditolak ?? { kind: "admin", admin };
+  }
   try {
-    const admin = await getCurrentAdmin();
-    if (admin) return { kind: "admin", admin };
-    return (await posKeySah(request)) ? { kind: "pos" } : null;
+    if (await posKeySah(request)) return { kind: "pos" };
   } catch {
-    // Sama dengan requireAdmin: DB bermasalah → anggap belum terautentikasi.
-    return null;
+    return gagalVerifikasi();
   }
+  return { error: fail(401, "UNAUTHORIZED", pesan) };
 }
 
-/**
- * True bila pemanggil adalah aplikasi POS dengan API key sah (header `X-API-Key`).
- * Dipakai sebagai cadangan pada route yang guard-nya `requireAdmin()`, supaya
- * nilai `admin` yang dipakai handler tidak berubah bentuk.
- */
-export async function isPosRequest(): Promise<boolean> {
-  try {
-    return posKeySah({ headers: await headers() } as Request);
-  } catch {
-    return false;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// ACL per fitur — penegakan izin role di lapisan API
-// ---------------------------------------------------------------------------
-//
-// Sebelumnya `permissions` hanya dipakai sidebar & guard URL di klien; route
-// cukup `requireAdmin()` sehingga admin tanpa izin fitur tetap bisa memanggil
-// API-nya. Dua helper di bawah menegakkan hal yang sama di server. Kode fitur
-// sama persis dengan `FEATURE_CODES` / id menu sidebar. Beberapa route dipakai
-// lebih dari satu layar (mis. `/pembelian` dipakai Pembelian DAN Hutang,
-// `/products/*` dipakai Produk/Pembelian/Konsinyasi) — karena itu `kodeFitur`
-// menerima beberapa kode dan cukup salah satunya dimiliki role (any-of).
-
-/** Admin yang login + daftar izinnya — null bila tanpa sesi. */
-async function adminDanIzin(): Promise<{ admin: CurrentAdmin; izin: string[] } | null> {
-  const admin = await requireAdmin();
-  if (!admin) return null;
-  return { admin, izin: admin.permissions ?? [] };
-}
-
-/**
- * Guard ACL untuk route admin.
- * @returns `null` bila boleh lanjut; `NextResponse` 401 (tanpa sesi) atau 403
- *          (role tidak punya izin satu pun dari `kodeFitur`) bila ditolak.
- *
- * Superadmin selalu lolos. Role lain wajib memiliki salah satu kode fitur.
- */
-export async function tolakTanpaIzin(kodeFitur: string | string[]): Promise<NextResponse | null> {
-  const found = await adminDanIzin();
-  if (!found) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  if (found.admin.isSuperadmin) return null;
-  const daftar = Array.isArray(kodeFitur) ? kodeFitur : [kodeFitur];
-  if (daftar.some((k) => found.izin.includes(k))) return null;
-  return fail(403, "UNAUTHORIZED", "Anda tidak memiliki akses ke fitur ini.");
-}
-
-/**
- * Seperti `tolakTanpaIzin`, tetapi tetap meloloskan pemanggil POS ber-API-key
- * (jalur POS tidak tunduk pada ACL role admin). Untuk route yang memakai
- * `requireAdminOrPosKey`/`isPosRequest`.
- */
-export async function tolakTanpaIzinAtauPosKey(request: Request, kodeFitur: string | string[]): Promise<NextResponse | null> {
-  const found = await adminDanIzin();
-  if (!found) {
-    if (await isPosRequest()) return null;
-    return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
-  }
-  if (found.admin.isSuperadmin) return null;
-  const daftar = Array.isArray(kodeFitur) ? kodeFitur : [kodeFitur];
-  if (daftar.some((k) => found.izin.includes(k))) return null;
-  return fail(403, "UNAUTHORIZED", "Anda tidak memiliki akses ke fitur ini.");
+export async function tolakTanpaIzinAtauPosKey(request: Request, fitur: Izin): Promise<NextResponse | null> {
+  const result = await requireAdminOrPosKey(request, fitur);
+  return "error" in result ? result.error : null;
 }

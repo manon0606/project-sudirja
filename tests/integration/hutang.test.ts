@@ -1,3 +1,4 @@
+import type { PembelianDTO } from "../../src/lib/pembelian-types.ts";
 import { test, before } from "node:test";
 import { api, login, registerAdmin, expectOk, expectFail, resetSession, getBaseUrl, getSessionCookie, assert, uid } from "./harness.mjs";
 
@@ -25,14 +26,14 @@ const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * dan terakhir pakai entitas mana pun yang tersedia (hanya perlu referensi valid).
  */
 async function seedMaster(
-  buat: () => Promise<{ status: number; json: any }>,
+  buat: () => ReturnType<typeof api>,
   listPath: string,
   kunci: string,
   nilai: string,
 ) {
   const cariDiList = async () => {
     const list = await api("GET", listPath);
-    return (list.json?.data?.items ?? []).find((x: any) => x[kunci] === nilai) ?? null;
+    return (list.json?.data?.items ?? []).find((x: Record<string, unknown>) => x[kunci] === nilai) ?? null;
   };
   for (let i = 0; i < 5; i++) {
     const r = await buat();
@@ -128,11 +129,11 @@ test("TC-HUTANG-01 daftar hutang = pembelian Kredit saja (Tunai tidak ikut)", as
   }), 201, "buat pembelian Tunai");
 
   const list = expectOk(await api("GET", "/pembelian?metodeBayar=Kredit&pageSize=100"), 200, "daftar hutang");
-  const ids = list.items.map((x: any) => x.id);
+  const ids = list.items.map((x: PembelianDTO) => x.id);
   assert.ok(ids.includes(hutang.id), "pembelian Kredit tampil di daftar hutang");
   assert.ok(!ids.includes(tunai.id), "pembelian Tunai tidak tampil di daftar hutang");
-  assert.ok(list.items.every((x: any) => x.metodeBayar === "Kredit"), "semua baris bermetode Kredit");
-  const baris = list.items.find((x: any) => x.id === hutang.id);
+  assert.ok(list.items.every((x: PembelianDTO) => x.metodeBayar === "Kredit"), "semua baris bermetode Kredit");
+  const baris = list.items.find((x: PembelianDTO) => x.id === hutang.id);
   assert.equal(baris.statusHutang, "Belum Lunas");
   assert.equal(baris.sisaHutang, baris.grandTotal);
   assert.equal(baris.totalDibayar, 0);
@@ -273,4 +274,30 @@ test("TC-HUTANG-13 body bukan JSON ditolak (400)", async () => {
   const body = await res.json();
   assert.equal(body?.error?.code, "VALIDATION_ERROR");
   assert.equal(body?.error?.message, "Body request bukan JSON yang valid.");
+});
+
+test("dua pelunasan bersamaan hanya mendebit sisa hutang satu kali", async () => {
+  const hutang = await buatHutang();
+  const lunasi = () => bayar(hutang.id, { jumlah: hutang.sisaHutang });
+  const hasil = await Promise.all([lunasi(), lunasi()]);
+  assert.deepEqual(hasil.map(r => r.status).sort(), [200, 422]);
+  const detail = expectOk(await api("GET", `/pembelian/${hutang.id}`), 200, "periksa saldo");
+  assert.equal(detail.pembayaran.length, 1);
+  assert.equal(detail.sisaHutang, 0);
+  assert.equal(detail.totalDibayar, hutang.sisaHutang);
+});
+
+test("laporan sebelum tanggal bayar tidak berubah setelah pelunasan hutang", async () => {
+  const hutang = await buatHutang({ tanggal: "2020-01-31T16:59:59Z" });
+  const posisi = async (periode: string) => {
+    const laporan = expectOk(await api("GET", "/laporan?" + periode), 200, "posisi hutang");
+    return laporan.rincian.hutang.find((row: { noPembelian: string }) => row.noPembelian === hutang.noPembelian);
+  };
+  const januari = "tipe=monthly&dateFrom=2020-01";
+  const awal = await posisi(januari);
+  assert.equal(awal.sisaHutang, hutang.grandTotal);
+  expectOk(await bayar(hutang.id, { jumlah: hutang.grandTotal }), 200, "pelunasan");
+  assert.deepEqual(await posisi(januari), awal);
+  assert.deepEqual(await posisi("tipe=daily&dateFrom=2020-01-31"), awal);
+  assert.equal(await posisi("tipe=daily"), undefined);
 });

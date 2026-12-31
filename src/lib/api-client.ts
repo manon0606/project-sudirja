@@ -4,6 +4,8 @@
  * with the server's code/message so components can surface real errors.
  */
 
+import { clearBrowserSession } from "./browser-session";
+
 export class ApiClientError extends Error {
   code: string;
   status: number;
@@ -51,7 +53,8 @@ export async function apiFetch<T>(
   if (!response.ok || !body.ok || body.data === undefined) {
     // Session expired → back to login (httpOnly cookie missing/invalid).
     if (response.status === 401 && typeof window !== "undefined" && !window.location.pathname.includes("/login")) {
-      window.location.href = "/backoffice-sudirja/login";
+      clearBrowserSession();
+      window.location.replace("/backoffice-sudirja/login");
     }
     throw new ApiClientError(
       response.status,

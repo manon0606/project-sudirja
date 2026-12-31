@@ -1,4 +1,5 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import AdminSidebar from "./AdminSidebar";
 import { ApiClientError } from "@/lib/api-client";
@@ -56,7 +57,7 @@ const KelolaKategori: React.FC = () => {
     return () => document.removeEventListener("mousedown", onDown);
   }, [showAddMenu]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -67,18 +68,16 @@ const KelolaKategori: React.FC = () => {
         sortBy: sortConfig.key,
         sortOrder: sortConfig.direction,
       });
+      if (signal.aborted) return;
       setKategoriList(result.items);
       setPagination(prev => ({ ...prev, total: result.pagination.total, totalPages: result.pagination.totalPages }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : 'Gagal memuat data kategori.');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, sortConfig, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, sortConfig, pagination.page, pagination.pageSize]));
 
   const handleSort = (key: 'kode' | 'nama') => {
     setPagination(prev => ({ ...prev, page: 1 }));
@@ -283,7 +282,7 @@ const KelolaKategori: React.FC = () => {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
             {searchTerm && (
               <button
@@ -480,7 +479,7 @@ const KelolaKategori: React.FC = () => {
                   style={{
                     color: '#1a0408',
                     '--tw-ring-color': '#27b446'
-                  } as any}
+                  }}
                 />
               </div>
             </div>
@@ -545,7 +544,7 @@ const KelolaKategori: React.FC = () => {
                   style={{
                     color: '#1a0408',
                     '--tw-ring-color': '#27b446'
-                  } as any}
+                  }}
                 />
               </div>
             </div>

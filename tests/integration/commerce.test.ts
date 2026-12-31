@@ -28,6 +28,7 @@ before(async () => {
     satuan: [{ satuanKode, kodeItem: `${sku}-PCS`, harga: 20000 }],
   });
   satuanId = (await api("GET", `/products/produk/${sku}`)).json?.data?.satuan?.[0]?.id ?? 0;
+  expectOk(await api("PATCH", `/stok/${sku}`, { satuan: [{ satuanKode, qty: 1000 }] }), 200, "stok awal");
   pelangganId = (await api("POST", "/pelanggan", { nama: `Pelanggan Commerce ${uid("plg")}`, telepon: "081234567890", alamat: "Jl. Commerce 1", kecamatan: "Sukamaju" })).json?.data?.id;
   const ku = await api("POST", "/users", { username: uid("kurir"), password: "Kurir12345", fullName: "Kurir Uji", role: "kurir", isActive: true });
   kurirId = ku.json?.data?.id ?? ((await api("GET", "/kurir")).json?.data?.[0]?.id ?? 0);
@@ -38,7 +39,7 @@ test("TC-COMMERCE-01 daftar kurir aktif (200, berisi kurir uji)", async () => {
   const data = expectOk(r, 200, "list kurir");
   const items = Array.isArray(data) ? data : data.items ?? [];
   assert.ok(items.length >= 1, "minimal 1 kurir aktif");
-  assert.ok((items as Array<{ role?: string }>).every((k) => true), "entitas kurir");
+  assert.ok((items as Array<{ role?: string }>).every((k) => k.role === "kurir"), "semua entitas berperan sebagai kurir");
 });
 
 test("TC-COMMERCE-02 pesanan commerce lahir dengan status pengiriran Menunggu Kurir", async () => {

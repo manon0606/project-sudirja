@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdminOrPosKey, tolakTanpaIzinAtauPosKey } from "@/lib/api-helpers";
+import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
 import { createReturTx, ReturError } from "@/lib/pesanan-service";
 
 type Ctx = { params: Promise<{ no: string }> };
@@ -7,10 +7,8 @@ type Ctx = { params: Promise<{ no: string }> };
 /** POST /pesanan/[no]/retur — buat retur (sebagian/semua) untuk pesanan. */
 export async function POST(request: NextRequest, ctx: Ctx) {
   // ACL modul pesanan (Pengembalian bagian darinya); jalur POS ber-API-key tetap lolos.
-  const tolak = await tolakTanpaIzinAtauPosKey(request, ["pesanan", "commerce"]);
-  if (tolak) return tolak;
-  const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  const requester = await requireAdminOrPosKey(request, ["pesanan", "commerce"]);
+  if ("error" in requester) return requester.error;
   const { no } = await ctx.params;
 
   let body: unknown;
@@ -20,6 +18,12 @@ export async function POST(request: NextRequest, ctx: Ctx) {
     return fail(400, "VALIDATION_ERROR", "Body request bukan JSON yang valid.");
   }
   const b = (body ?? {}) as Record<string, unknown>;
+
+  const { refundPratinjau, qtyReturSebelumnya } = b;
+  if ((refundPratinjau !== undefined && (typeof refundPratinjau !== "number" || !Number.isFinite(refundPratinjau) || refundPratinjau < 0)) ||
+      (qtyReturSebelumnya !== undefined && (typeof qtyReturSebelumnya !== "number" || !Number.isSafeInteger(qtyReturSebelumnya) || qtyReturSebelumnya < 0))) {
+    return fail(422, "VALIDATION_ERROR", "Pratinjau retur tidak valid.");
+  }
 
   const tipe = b.tipe === "semua" || b.tipe === "sebagian" ? b.tipe : "";
   const alasan = typeof b.alasan === "string" ? b.alasan.trim() : "";
@@ -54,7 +58,7 @@ export async function POST(request: NextRequest, ctx: Ctx) {
       return;
     }
     items.push({
-      pesananItemId: typeof r.pesananItemId === "number" ? r.pesananItemId : null,
+      pesananItemId: r.pesananItemId == null ? null : Number(r.pesananItemId),
       namaProduk,
       qty,
       harga,
@@ -76,6 +80,8 @@ export async function POST(request: NextRequest, ctx: Ctx) {
     const hasilRetur = await createReturTx(no, {
       tipe,
       alasan,
+      refundPratinjau,
+      qtyReturSebelumnya,
       catatan: typeof b.catatan === "string" ? b.catatan.trim() : null,
       items,
       // Kunci idempotensi dari perangkat POS (opsional).

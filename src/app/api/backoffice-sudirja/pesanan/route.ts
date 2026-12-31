@@ -1,9 +1,6 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, isPosRequest, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
-import { getCurrentAdmin } from "@/lib/auth";
-import { query } from "@/lib/db";
-import { verifyPosApiKey } from "@/lib/settings-service";
-import type { RowDataPacket } from "mysql2/promise";
+import { ok, fail, tolakTanpaIzinAtauPosKey, requireAdminOrPosKey } from "@/lib/api-helpers";
+import { StokPesananError } from "@/lib/penjualan-stok";
 import {
   listPesanan,
   parsePesananListParams,
@@ -14,8 +11,6 @@ const VALID_METODE = ["Tunai", "QRIS", "Bank Transfer", "Kredit"];
 
 /** GET /pesanan — list pesanan (pagination, search, filter status/tanggal, sort). */
 export async function GET(request: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin && !(await isPosRequest())) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
   const tolakGet = await tolakTanpaIzinAtauPosKey(request, ["pesanan","commerce"]);
   if (tolakGet) return tolakGet;
   try {
@@ -34,18 +29,9 @@ export async function GET(request: NextRequest) {
  * Saat via API key, identitas kasir diambil dari body { kasirNama, kasirUsername }.
  */
 export async function POST(request: NextRequest) {
-  const current = await requireAdmin();
-  const apiKey = request.headers.get("x-api-key");
-  if (!current) {
-    const keyResult = await verifyPosApiKey(apiKey);
-    if (!keyResult.valid) {
-      return fail(401, "UNAUTHORIZED", "API key tidak valid atau mode online nonaktif.");
-    }
-  }
-  if (current) {
-    const tolak = await tolakTanpaIzin(["pesanan", "commerce"]);
-    if (tolak) return tolak;
-  }
+  const requester = await requireAdminOrPosKey(request, ["pesanan", "commerce"], "API key tidak valid atau mode online nonaktif.");
+  if ("error" in requester) return requester.error;
+  const current = requester.kind === "admin" ? requester.admin : null;
 
   let body: unknown;
   try {
@@ -113,41 +99,10 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Cek stok: produk dengan stok 0 tidak boleh masuk pesanan.
-  const produkIds = [...new Set(
-    items
-      .map((it) => it.produkId)
-      .filter((id): id is number => typeof id === "number" && id > 0),
-  )];
-  if (produkIds.length > 0) {
-    const stokMap = new Map<number, number>();
-    const { rows: stokRows } = await query<RowDataPacket[]>(
-      `SELECT p.id AS produk_id,
-              COALESCE((SELECT SUM(st.qty) FROM stok st
-                        JOIN produk_satuan ps ON ps.id = st.produk_satuan_id
-                        WHERE ps.produk_id = p.id), 0) AS stok
-       FROM produk p WHERE p.id IN (${produkIds.map(() => "?").join(",")})`,
-      produkIds,
-    );
-    for (const r of stokRows as RowDataPacket[]) {
-      stokMap.set(Number(r.produk_id), Number(r.stok));
-    }
-    for (const it of items) {
-      if (typeof it.produkId === "number" && it.produkId > 0) {
-        const stok = stokMap.get(it.produkId) ?? 0;
-        if (stok <= 0) {
-          return fail(422, "VALIDATION_ERROR", `Produk "${it.namaProduk}" stok habis (0) dan tidak dapat ditambahkan ke pesanan.`, {
-            stok: `Stok ${it.namaProduk} = 0.`,
-          });
-        }
-      }
-    }
-  }
-
   try {
     let kasir: { nama: string; username: string };
     if (current) {
-      const admin = (await getCurrentAdmin())!.admin;
+      const admin = current.admin;
       kasir = { nama: admin.full_name, username: admin.username };
     } else {
       // POS via API key — identitas kasir dikirim body (jika ada).
@@ -193,11 +148,13 @@ export async function POST(request: NextRequest) {
         localId: typeof b.localId === "string" && b.localId.trim() ? b.localId.trim().slice(0, 64) : null,
       },
       kasir,
+      requester.kind === "pos" && (b.localId || noPesananPos) ? "sinkron" : "langsung",
     );
     if (!hasil) return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server.");
     // Push ulang (nomor/localId sudah tercatat) → 200; transaksi baru → 201.
     return ok(hasil.pesanan, { status: hasil.duplicate ? 200 : 201 });
   } catch (error) {
+    if (error instanceof StokPesananError) return fail(422, "VALIDATION_ERROR", error.message, { stok: error.detail });
     if (error instanceof Error && error.message.startsWith("VOUCHER_INVALID:")) {
       const message = error.message.slice("VOUCHER_INVALID:".length);
       return fail(422, "INVALID_VOUCHER", message);

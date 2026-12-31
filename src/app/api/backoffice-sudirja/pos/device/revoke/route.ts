@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, bacaSesi } from "@/lib/api-helpers";
 import { revokeDevice } from "@/lib/device-service";
 
 /**
@@ -9,11 +9,14 @@ import { revokeDevice } from "@/lib/device-service";
  *
  * Idempoten: mencabut perangkat yang sudah dicabut tetap 200. Perangkat yang
  * dicabut langsung ditolak di semua endpoint POS (termasuk yang sedang berjalan
- * berikutnya). Hanya admin backoffice yang boleh memanggil.
+ * berikutnya). Hanya superadmin backoffice yang boleh memanggil.
  */
 export async function POST(request: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Hanya admin backoffice yang boleh mencabut perangkat.");
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi.error;
+  const admin = sesi.admin;
+  if (!admin) return fail(401, "UNAUTHORIZED", "Hanya superadmin backoffice yang boleh mencabut perangkat.");
+  if (!admin.isSuperadmin) return fail(403, "UNAUTHORIZED", "Pengelolaan perangkat POS khusus superadmin.");
 
   let body: unknown;
   try {

@@ -1,3 +1,4 @@
+import type { PembelianDTO } from "../../src/lib/pembelian-types.ts";
 import { test, before } from "node:test";
 import { api, login, registerAdmin, expectOk, expectFail, resetSession, getBaseUrl, getSessionCookie, assert, uid } from "./harness.mjs";
 
@@ -26,14 +27,14 @@ const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * dan terakhir pakai entitas mana pun yang tersedia (hanya perlu referensi valid).
  */
 async function seedMaster(
-  buat: () => Promise<{ status: number; json: any }>,
+  buat: () => ReturnType<typeof api>,
   listPath: string,
   kunci: string,
   nilai: string,
 ) {
   const cariDiList = async () => {
     const list = await api("GET", listPath);
-    return (list.json?.data?.items ?? []).find((x: any) => x[kunci] === nilai) ?? null;
+    return (list.json?.data?.items ?? []).find((x: Record<string, unknown>) => x[kunci] === nilai) ?? null;
   };
   for (let i = 0; i < 5; i++) {
     const r = await buat();
@@ -226,15 +227,15 @@ test("TC-PEMBELIAN-07 list dengan filter metodeBayar=Kredit dan Tunai", async ()
   const tunai = expectOk(await buatPembelian({}), 201, "buat tunai");
 
   const listKredit = expectOk(await api("GET", "/pembelian?metodeBayar=Kredit&pageSize=100"), 200, "list kredit");
-  const idsKredit = listKredit.items.map((x: any) => x.id);
+  const idsKredit = listKredit.items.map((x: PembelianDTO) => x.id);
   assert.ok(idsKredit.includes(kredit.id), "pembelian kredit muncul di daftar hutang");
   assert.ok(!idsKredit.includes(tunai.id), "pembelian Tunai tidak muncul di daftar kredit");
-  assert.ok(listKredit.items.every((x: any) => x.metodeBayar === "Kredit"), "semua item daftar kredit bermetode Kredit");
+  assert.ok(listKredit.items.every((x: PembelianDTO) => x.metodeBayar === "Kredit"), "semua item daftar kredit bermetode Kredit");
 
   const listTunai = expectOk(await api("GET", "/pembelian?metodeBayar=Tunai&pageSize=100"), 200, "list tunai");
-  const idsTunai = listTunai.items.map((x: any) => x.id);
+  const idsTunai = listTunai.items.map((x: PembelianDTO) => x.id);
   assert.ok(idsTunai.includes(tunai.id), "pembelian Tunai muncul di daftar Tunai");
-  assert.ok(listTunai.items.every((x: any) => x.metodeBayar === "Tunai"), "semua item daftar Tunai bermetode Tunai");
+  assert.ok(listTunai.items.every((x: PembelianDTO) => x.metodeBayar === "Tunai"), "semua item daftar Tunai bermetode Tunai");
 });
 
 test("TC-PEMBELIAN-08 pagination list terisi benar + search noPembelian menemukan data", async () => {
@@ -248,7 +249,7 @@ test("TC-PEMBELIAN-08 pagination list terisi benar + search noPembelian menemuka
   assert.ok(page1.pagination.totalPages >= 1, "totalPages >= 1");
 
   const dicari = expectOk(await api("GET", `/pembelian?search=${encodeURIComponent(dibuat.noPembelian)}&pageSize=10`), 200, "search noPembelian");
-  assert.ok(dicari.items.some((x: any) => x.id === dibuat.id), "search noPembelian menemukan pembelian");
+  assert.ok(dicari.items.some((x: PembelianDTO) => x.id === dibuat.id), "search noPembelian menemukan pembelian");
 });
 
 test("TC-PEMBELIAN-09 detail pembelian (200) memuat items, supplier, dan pembayaran[]", async () => {

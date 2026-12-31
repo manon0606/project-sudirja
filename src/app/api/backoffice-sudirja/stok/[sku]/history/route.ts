@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { ok, fail, tolakTanpaIzin } from "@/lib/api-helpers";
 import { listStokHistory } from "@/lib/stok-service";
 
 type Ctx = { params: Promise<{ sku: string }> };
@@ -8,8 +8,6 @@ type Ctx = { params: Promise<{ sku: string }> };
 export async function GET(request: NextRequest, ctx: Ctx) {
   const tolak = await tolakTanpaIzin(["stok","pembelian"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { sku } = await ctx.params;
   try {
     const limit = Number(request.nextUrl.searchParams.get("limit")) || 50;

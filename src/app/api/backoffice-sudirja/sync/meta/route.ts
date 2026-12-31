@@ -9,7 +9,7 @@ import { getSyncMeta } from "@/lib/sync-service";
  */
 export async function GET(request: NextRequest) {
   const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  if ("error" in requester) return requester.error;
   try {
     return ok(await getSyncMeta());
   } catch (error) {

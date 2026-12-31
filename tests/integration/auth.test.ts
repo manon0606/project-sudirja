@@ -10,8 +10,7 @@ const ADMIN_USER = process.env.ADMIN_USER ?? "itest";
 const ADMIN_PASS = process.env.ADMIN_PASS ?? "Itest12345";
 
 before(async () => {
-  // Siapkan admin uji utama (aman bila sudah ada — 409/422 dibiarkan).
-  await registerAdmin({ username: ADMIN_USER, password: ADMIN_PASS, fullName: "Admin ITesT" });
+  await login(ADMIN_USER, ADMIN_PASS);
 });
 
 test("TC-AUTH-01 register admin baru dengan data valid (201)", async () => {

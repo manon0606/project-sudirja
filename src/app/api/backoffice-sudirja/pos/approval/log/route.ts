@@ -16,7 +16,7 @@ import { catatApproval } from "@/lib/pos-service";
  */
 export async function POST(request: NextRequest) {
   const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  if ("error" in requester) return requester.error;
 
   let body: unknown;
   try {

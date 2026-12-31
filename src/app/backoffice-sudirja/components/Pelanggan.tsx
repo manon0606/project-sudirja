@@ -1,4 +1,5 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
@@ -8,7 +9,7 @@ import {
   listPelanggan, updatePelanggan,
 } from "@/lib/pelanggan-api";
 import { listOngkir } from "@/lib/ongkir-api";
-import { parseCsv } from "./BulkUploadReference";
+import { parseCsv } from "@/lib/csv";
 import BulkUploadModal, { type BulkUploadOutcome } from "./BulkUploadModal";
 import type { CreatePelangganInput, PelangganDTO } from "@/lib/pelanggan-types";
 import {
@@ -421,7 +422,7 @@ export default function Pelanggan() {
   const [busy, setBusy] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const result = await listPelanggan({
@@ -429,17 +430,17 @@ export default function Pelanggan() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection ?? undefined,
       });
+      if (signal.aborted) return;
       setItems(result.items);
+      setSelected(new Set());
       setTotal(result.pagination.total);
       setTotalPages(result.pagination.totalPages);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat data pelanggan.");
-    } finally { setLoading(false); }
-  }, [page, itemsPerPage, search, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setSelected(new Set()); }, [items]);
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, [page, itemsPerPage, search, sortField, sortDirection]));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {

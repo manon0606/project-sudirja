@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createOngkir, kecamatanExists, listOngkir, parseListParams, validateCreate } from "@/lib/ongkir-service";
 
 export async function GET(request: NextRequest) {

@@ -1,6 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdminOrPosKey, tolakTanpaIzinAtauPosKey } from "@/lib/api-helpers";
-import { getCurrentAdmin } from "@/lib/auth";
+import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
 import {
   getKreditByNo,
   addKreditPembayaranTx,
@@ -10,10 +9,8 @@ type Ctx = { params: Promise<{ no: string }> };
 
 /** GET /pesanan/kredit/[no] — detail pesanan kredit + riwayat angsuran. */
 export async function GET(request: NextRequest, ctx: Ctx) {
-  const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
-  const tolak = await tolakTanpaIzinAtauPosKey(request, ["pesanan"]);
-  if (tolak) return tolak;
+  const requester = await requireAdminOrPosKey(request, ["pesanan"]);
+  if ("error" in requester) return requester.error;
   const { no } = await ctx.params;
   try {
     const kredit = await getKreditByNo(no);
@@ -27,10 +24,8 @@ export async function GET(request: NextRequest, ctx: Ctx) {
 
 /** POST /pesanan/kredit/[no] — catat pembayaran angsuran. Body: { jumlah, catatan? } */
 export async function POST(request: NextRequest, ctx: Ctx) {
-  const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
-  const tolak = await tolakTanpaIzinAtauPosKey(request, ["pesanan"]);
-  if (tolak) return tolak;
+  const requester = await requireAdminOrPosKey(request, ["pesanan"]);
+  if ("error" in requester) return requester.error;
   const { no } = await ctx.params;
 
   let body: unknown;
@@ -46,7 +41,7 @@ export async function POST(request: NextRequest, ctx: Ctx) {
   }
 
   try {
-    const adminNow = await getCurrentAdmin();
+    const adminNow = requester.kind === "admin" ? requester.admin : null;
     const dicatatOleh = adminNow
       ? adminNow.admin.full_name || adminNow.admin.username
       : typeof b.dicatatOleh === "string" && b.dicatatOleh.trim()
@@ -59,7 +54,7 @@ export async function POST(request: NextRequest, ctx: Ctx) {
       clientRef: typeof b.clientRef === "string" && b.clientRef.trim() ? b.clientRef.trim() : null,
     }, dicatatOleh);
     if (!updated) return fail(404, "NOT_FOUND", `Pesanan kredit ${no} tidak ditemukan.`);
-    return ok(updated);
+    return ok(updated.kredit);
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Gagal mencatat pembayaran.";
     return fail(422, "VALIDATION_ERROR", msg);

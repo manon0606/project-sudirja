@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { usePemuatan } from "./usePemuatan";
+import { useCallback, useState } from "react";
 import { ApiClientError } from "@/lib/api-client";
 import {
   listAllActiveKategori,
@@ -21,7 +22,7 @@ export function useReferenceLists() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setError("");
     try {
@@ -31,21 +32,19 @@ export function useReferenceLists() {
         listAllActiveMerk(),
         listAllActiveKategori(),
       ]);
+      if (signal.aborted) return;
       setSatuanList(satuan.items);
       setMerkList(merk.items);
       setKategoriList(kategori.items);
     } catch (err) {
+      if (signal.aborted) return;
       setError(
         err instanceof ApiClientError ? err.message : "Gagal memuat data referensi.",
       );
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, []));
 
   return { satuanList, merkList, kategoriList, loading, error, reload: load };
 }

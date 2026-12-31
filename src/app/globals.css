@@ -34,3 +34,25 @@ button, input, select { font: inherit; }
   }
   .barcode-label { break-inside: avoid; page-break-inside: avoid; }
 }
+
+/* Nota manual di portal terpisah. Biarkan aturan cetak barcode tetap berlaku tanpa nota. */
+@media print {
+  body:has(> .receipt-root) > :not(.receipt-root) { display: none !important; }
+  body > .receipt-root, body > .receipt-root * {
+    visibility: visible !important;
+    color: black !important;
+    background: transparent !important;
+    opacity: 1 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+  .receipt-root > div, .receipt-root > div > div, .receipt-root .overflow-y-auto {
+    display: block !important;
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 auto !important;
+  }
+  .receipt-root .truncate { white-space: normal; overflow-wrap: anywhere; }
+  .receipt-root .flex { break-inside: avoid; }
+}

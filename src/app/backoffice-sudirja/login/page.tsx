@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
-import { useRouter } from "next/navigation";
+import { clearBrowserSession, PROFILE_KEY } from "@/lib/browser-session";
 import type { AdminProfile } from "@/lib/auth-types";
 import { firstAllowedPath } from "../components/AdminSidebar";
 
@@ -18,7 +18,6 @@ function LogoMark() {
 }
 
 export default function BackofficeLoginPage() {
-  const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -40,8 +39,9 @@ export default function BackofficeLoginPage() {
         const { admin } = payload.data as { admin: AdminProfile };
         // Non-sensitive profile mirror for existing UI consumers (useUser).
         // The real auth is the httpOnly session cookie set by the API.
+        clearBrowserSession();
         localStorage.setItem(
-          "sudirja-user",
+          PROFILE_KEY,
           JSON.stringify({
             username: admin.username,
             fullName: admin.fullName,
@@ -52,7 +52,7 @@ export default function BackofficeLoginPage() {
             adminId: admin.id,
           }),
         );
-        router.push(firstAllowedPath(admin.permissions ?? [], admin.isSuperadmin));
+        window.location.replace(firstAllowedPath(admin.permissions ?? [], admin.isSuperadmin));
         return;
       }
 

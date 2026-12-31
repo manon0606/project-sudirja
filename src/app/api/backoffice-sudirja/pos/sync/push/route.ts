@@ -15,7 +15,11 @@ import type { SyncPushInput } from "@/lib/sync-types";
  */
 export async function POST(request: NextRequest) {
   const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  if ("error" in requester) return requester.error;
+
+  if (requester.kind === "admin" && !requester.admin.isSuperadmin && !requester.admin.permissions.includes("pesanan")) {
+    return fail(403, "UNAUTHORIZED", "Sinkronisasi POS memerlukan izin pesanan.");
+  }
 
   let body: unknown;
   try {
@@ -37,7 +41,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    return ok(await pushBatch(b));
+    return ok(await pushBatch(b, requester.kind === "pos" ? "sinkron" : "langsung"));
   } catch (error) {
     console.error("[pos/sync/push] error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");

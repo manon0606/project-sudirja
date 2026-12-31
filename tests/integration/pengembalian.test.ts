@@ -29,6 +29,7 @@ before(async () => {
     satuan: [{ satuanKode, kodeItem: `${sku}-PCS`, harga: 10000 }],
   });
   satuanId = (await api("GET", `/products/produk/${sku}`)).json?.data?.satuan?.[0]?.id ?? 0;
+  expectOk(await api("PATCH", `/stok/${sku}`, { satuan: [{ satuanKode, qty: 1000 }] }), 200, "stok awal");
 });
 
 /** Buat pesanan tunai siap-retur; kembalikan DTO pesanan. */

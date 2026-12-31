@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { apiFetch } from "@/lib/api-client";
+import { clearBrowserSession, clearReportHistory, PROFILE_KEY } from "@/lib/browser-session";
 import { useUser } from "./useUser";
 
 type SidebarPage =
@@ -126,15 +128,44 @@ export default function AdminSidebar({ activePage = "dashboard" }: { activePage?
   const permsKey = (currentUser.permissions ?? []).join(",");
   useEffect(() => {
     const mod = moduleOfPage[activePage];
-    if (!mod || activePage === "dashboard") return;
+    if (!currentUser.username || !mod || activePage === "dashboard") return;
     const allowed = currentUser.isSuperadmin || (currentUser.permissions ?? []).includes(mod);
     if (!allowed) router.replace(firstAllowedPath(currentUser.permissions ?? [], currentUser.isSuperadmin));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePage, currentUser.isSuperadmin, permsKey]);
+  }, [activePage, currentUser.username, currentUser.isSuperadmin, permsKey]);
 
-  function logout() {
-    localStorage.removeItem("sudirja-user");
-    router.push("/backoffice-sudirja/login");
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState(false);
+
+  useEffect(() => {
+    // Sesi cookie dipakai bersama tab. Jangan pertahankan tampilan milik akun sebelumnya.
+    function onStorage(event: StorageEvent) {
+      if (event.key !== PROFILE_KEY && event.key !== null) return;
+      clearReportHistory();
+      window.location.replace(`${BASE}/login`);
+    }
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted) window.location.reload();
+    }
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("pageshow", onPageShow);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("pageshow", onPageShow);
+    };
+  }, []);
+
+  async function logout() {
+    setLoggingOut(true);
+    setLogoutError(false);
+    try {
+      await apiFetch("/api/backoffice-sudirja/auth/logout", { method: "POST" });
+      clearBrowserSession();
+      window.location.replace(`${BASE}/login`);
+    } catch {
+      setLoggingOut(false);
+      setLogoutError(true);
+    }
   }
 
   function selectItem(item: MenuItem) {
@@ -182,7 +213,8 @@ export default function AdminSidebar({ activePage = "dashboard" }: { activePage?
     </nav>
     <div className={`shrink-0 border-t border-[#e5e2e3] bg-white ${collapsed ? "p-2" : "p-4"}`}>
       <button type="button" onClick={() => { if (currentUser.isSuperadmin || (currentUser.permissions ?? []).includes("user")) router.push(`${BASE}/user`); }} className={`flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[#1a0408]/70 hover:bg-[#f3f4f6] ${collapsed ? "justify-center" : ""}`}><Icon name="user-circle" /><span className={collapsed ? "sr-only" : "text-left"}><span className="block text-sm text-black">{currentUser.fullName || "Administrator"}</span><span className="block text-xs text-[#1a0408]/60">{currentUser.roleLabel || currentUser.role || "admin"}</span></span></button>
-      <button type="button" onClick={logout} className={`mt-2 flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[#e40b18]/90 hover:bg-[#fff1f1] ${collapsed ? "justify-center" : ""}`}><Icon name="logout" />{!collapsed && <span className="text-sm">Keluar</span>}</button>
+      {logoutError && <p role="alert" className="text-xs text-red-700">Gagal keluar. Sesi mungkin masih aktif. Coba lagi.</p>}
+      <button type="button" disabled={loggingOut} onClick={logout} className={`mt-2 flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[#e40b18]/90 hover:bg-[#fff1f1] ${collapsed ? "justify-center" : ""}`}><Icon name="logout" />{!collapsed && <span className="text-sm">Keluar</span>}</button>
     </div>
   </aside></>;
 }

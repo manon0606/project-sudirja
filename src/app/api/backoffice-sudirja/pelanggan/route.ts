@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createPelanggan, listPelanggan, parseListParams, validatePelangganCreate } from "@/lib/pelanggan-service";
 import type { CreatePelangganInput } from "@/lib/pelanggan-types";
 

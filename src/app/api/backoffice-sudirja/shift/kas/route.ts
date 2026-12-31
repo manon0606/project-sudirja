@@ -12,8 +12,8 @@ import type { ShiftKasInput } from "@/lib/shift-types";
  * Idempoten pada `clientRef`. Hanya bisa pada shift berstatus `Buka`.
  */
 export async function POST(request: NextRequest) {
-  const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  const requester = await requireAdminOrPosKey(request, "pesanan");
+  if ("error" in requester) return requester.error;
 
   let body: unknown;
   try {
@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const pesan = error instanceof Error ? error.message : "Terjadi kesalahan server.";
     if (pesan.includes("tidak ditemukan")) return fail(404, "NOT_FOUND", pesan);
-    if (pesan.includes("sudah ditutup") || pesan.includes("wajib diisi") || pesan.includes("harus")) {
+    if (pesan.includes("clientRef") || pesan.includes("sudah ditutup") || pesan.includes("wajib diisi") || pesan.includes("harus")) {
       return fail(422, "VALIDATION_ERROR", pesan);
     }
     console.error("[shift/kas] error:", error);

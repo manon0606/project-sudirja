@@ -5,6 +5,19 @@ Base URL: `/api/backoffice-sudirja`
 Semua endpoint memerlukan **session admin** (cookie `sudirja_admin_session`,
 didapat dari `POST /auth/login`). Kecuali dinyatakan, response tanpa sesi = `401`.
 
+Cookie sesi produksi memerlukan HTTPS. Akun, profil, dan role harus tersedia dan aktif sesuai skema.
+Pembuatan atau perubahan akun superadmin termasuk lewat impor hanya boleh dilakukan superadmin.
+Pengelolaan perangkat POS juga khusus superadmin. Saat mode online aktif, endpoint POS menerima
+API key global atau token perangkat aktif melalui `X-API-Key`. Mode offline menutup kedua jalur kunci.
+Sinkronisasi push dengan cookie admin memerlukan izin `pesanan` atau role superadmin.
+
+Pada endpoint dengan `requireAdminOrPosKey`, sesi admin yang sah selalu mengikuti
+izin admin. Jika izin kurang, respons tetap `403` meski ada kunci POS yang sah.
+Tanpa sesi admin yang sah, kunci POS dapat digunakan pada endpoint tersebut.
+Jika pemeriksaan sesi atau kunci gagal karena gangguan layanan, akses ditolak
+dengan `503 INTERNAL_ERROR`. Pertahankan sesi dan isian pengguna. Jangan mengulang
+transaksi secara otomatis. Respons `401` menandakan kredensial tidak ada atau tidak sah.
+
 ## Envelope
 
 ```jsonc
@@ -25,9 +38,9 @@ Error codes umum: `VALIDATION_ERROR` (422), `NOT_FOUND` (404), `UNAUTHORIZED` (4
 |--------|------|-----------|
 | GET | `/dashboard` | Ringkasan dashboard (data real). Params: `range=7\|30\|year` (default 7). Response `data`: `{range, summary{totalPenjualan,totalPesanan,produkTerjual,pelangganBaru,pertumbuhan{…}}, grafik[{label,tanggal,total,jumlah}], statusHariIni{selesai,diproses,lainnya,total}, pesananTerbaru[{noPesanan,asal,nama,total,status,waktu}]}` |
 
-Ringkasan & grafik dihitung dari pesanan (status ≠ Dibatalkan/Dikembalikan) pada
-rentang: penjualan total nominal, jumlah pesanan, qty produk terjual, dan
-pelanggan baru (tabel pelanggan). `pertumbuhan` = % naik/turun vs periode
+Ringkasan dan grafik memakai tanggal pesanan dan mengurangi nilai serta jumlah barang
+yang sudah diretur. Pesanan batal dan pesanan tanpa sisa barang dikecualikan.
+Ringkasan juga memuat jumlah pelanggan baru. `pertumbuhan` = % naik/turun vs periode
 sebelumnya (null bila periode sebelumnya kosong).
 
 ---
@@ -36,7 +49,7 @@ sebelumnya (null bila periode sebelumnya kosong).
 
 | Method | Path | Keterangan |
 |--------|------|-----------|
-| POST | `/auth/register` | Buat admin baru (otomatis user profil superadmin). Body: `{username,email,password,fullName}` → 201 |
+| POST | `/auth/register` | Khusus superadmin aktif. Akun pertama mengikuti prosedur inisialisasi di README. Akun dan profil dibuat dalam satu transaksi. Body: `{username,email,password,fullName}` → 201 |
 | POST | `/auth/login` | Login admin → set cookie + data admin (role/permissions). Body: `{username,password}` |
 | POST | `/auth/logout` | Hapus sesi |
 | GET | `/auth/me` | Profil admin yang login (role, roleLabel, permissions, isSuperadmin) |
@@ -51,19 +64,27 @@ Response login/me `data.admin`: `{id,username,email,fullName,role,roleLabel,perm
 |--------|------|-----------|
 | GET | `/pesanan` | List pesanan. Params: `page,pageSize,search,status,asal(offline\|commerce),statusPengiriman,dateFrom,dateTo,sortBy,sortOrder` |
 | POST | `/pesanan` | Buat pesanan. Body: `{items[],metodeBayar,asal?,pelangganId?,voucher?,uangDiterima?,cashIn?,cashOut?,catatan?}`. **Commerce wajib `pelangganId`** (dari master). Item: `{produkId?,produkSatuanId?,namaProduk,qty,harga}`. Auth: sesi admin **atau** header `X-API-Key` POS (saat mode online settings). Mengurangi stok & mencatat komisi/konsinyasi terjual. |
-| GET | `/pesanan/[no]` | Detail pesanan + items + pelanggan/kurir |
-| PATCH | `/pesanan/[no]` | Update pengiriman commerce. Body: `{kurirId?,statusPengiriman?(Menunggu Kurir\|Diantar\|Selesai)}` |
-| POST | `/pesanan/[no]/retur` | Buat retur (sebagian/semua). Mengembalikan stok item yang diretur + membatalkan hitungan `qty_terjual` konsinyasi aktif; status pesanan → `Dikembalikan` |
+| GET | `/pesanan/[no]` | Detail pesanan, item, pelanggan dan kurir. Tambahkan `?retur=1` untuk membaca `riwayatRetur`. |
+| PATCH | `/pesanan/[no]` | Pengiriman Commerce menerima `{kurirId}`, `{kurirId?,statusPengiriman:"Diantar"}` atau `{statusPengiriman:"Selesai"}` |
+| POST | `/pesanan/[no]/retur` | Buat retur sebagian atau semua barang tersisa. Lihat aturan di bawah. |
 | GET | `/pesanan/produk` | Cari produk utk form pesanan: `?search=` → `[{produkId,sku,nama,harga,stok,satuan[]}]` |
 | GET | `/pesanan/kredit` | List pesanan kredit |
-| GET | `/pesanan/[no]/kredit` | Detail kredit + pembayaran |
+| GET | `/pesanan/kredit/[no]` | Detail kredit + pembayaran |
 | POST | `/pesanan/kredit/[no]` | Tambah angsuran |
 | GET | `/pesanan/retur` | List retur |
 | GET | `/kurir` | Daftar user role kurir (aktif) |
 
-Catatan pesanan: kolom `asal_pesanan`, `pelanggan_id`, `cash_in`, `cash_out`,
-`status_pengiriman`, `kurir_id`, dll. Penjualan offline status awal `Selesai`,
-commerce `Diproses` + `status_pengiriman=Menunggu Kurir`.
+### Integritas penjualan dan retur
+
+- Penjualan langsung mengunci stok per satuan. Jika stok kurang, server membatalkan seluruh transaksi dan mengembalikan HTTP 422. Tanpa `produkSatuanId`, server memilih satuan berdasarkan harga lalu ID dalam urutan naik.
+- Sinkronisasi yang diautentikasi sebagai POS melalui `POST /pos/sync/push`, atau `POST /pesanan` dengan `localId` atau `noPesanan`, tetap mencatat penjualan yang sudah terjadi. `items[].selisihStok` menunjukkan jumlah yang tidak terpotong. Retur hanya memulihkan alokasi aktual. Pada data lama dengan `alokasi_stok IS NULL`, server memakai satuan asal atau satuan pertama jika hanya ID produk yang tersedia. Selisih historis tidak bisa direkonstruksi.
+- Gunakan kembali `localId` penjualan, `clientRef` pembayaran dan `noRetur` saat mencoba ulang transaksi yang sama. Batch memproses penjualan, angsuran, lalu retur. Jika nomor penjualan bentrok dan server menggantinya, pembayaran dan retur dalam batch yang sama mengikuti nomor baru. Periksa status tiap entri walaupun HTTP 200.
+- Klien desktop mengirim per entitas melalui `kirim_antrean_transaksi` di `sudirja-pos/src-tauri/src/sync.rs`. `sync_siap_kirim` di `db.rs` menahan angsuran dan retur selama pesanan belum tersinkronisasi, serta menahan retur jika angsuran pesanan itu tertunda. Nomor pengganti dari server diterapkan juga pada payload antrean anak yang belum selesai. Pengiriman antarentitas menggunakan permintaan HTTP terpisah.
+- Untuk pratinjau, `riwayatRetur` berisi `qty` per ID item pesanan, `nilai` kumulatif, `refund` kumulatif dan `terbayar`. Kirim `tipe` (`sebagian` atau `semua`), `alasan`, dan `items[]` berisi `pesananItemId`, `namaProduk`, `qty`, `harga`. ID harus milik pesanan. Tanpa ID, nama harus unik atau dapat dibedakan berdasarkan harga. Server menolak pilihan ambigu. Harga dapat berupa string numerik.
+- Backoffice menyertakan `refundPratinjau` dan `qtyReturSebelumnya` (jumlah seluruh barang yang pernah diretur). Jika nominal atau jumlah tersebut berubah, HTTP 422 membatalkan transaksi. Buka ulang pesanan untuk meninjau ulang. Keduanya opsional untuk kompatibilitas POS.
+- `retur_item.subtotal` adalah nilai bersih setelah alokasi diskon proporsional dengan pembulatan kumulatif dua desimal. `totalRefund` adalah uang yang dikembalikan. Nilai retur mengurangi tagihan yang belum dibayar lebih dahulu. Untuk nonkredit tanpa rincian pembayaran dan tanpa nominal tunai positif, server menganggap total pesanan telah dibayar. Kredit memakai angsuran tercatat.
+- Daftar kredit menghitung `total` setelah retur, `totalDibayar` maksimal sebesar total bersih, dan `sisa` minimal nol. Riwayat angsuran tetap utuh. Retur kredit sebagian mempertahankan `Diproses` selama masih ada tagihan, lalu `Selesai` saat lunas. Retur penuh dan retur nonkredit menandai pesanan `Dikembalikan`. Gunakan sisa kuantitas per item untuk menentukan apakah retur berikutnya tersedia.
+- Laporan memotong nilai retur pada pesanan asal sampai batas akhir periode. Piutang juga memperhitungkan angsuran sampai batas itu. Migrasi tidak menghitung ulang nominal retur lama.
 
 ---
 
@@ -179,9 +200,19 @@ terpisah: daftar hutang dibaca dari `GET /pembelian?metodeBayar=Kredit`; `sisaHu
 ## Pengiriman
 
 Pengiriman pesanan **commerce** — otomatis 1 baris `pengiriman` per pesanan
-commerce (dibuat idempoten saat daftar diakses). **Status tidak disimpan dobel**:
-mengikuti `pesanan.status_pengiriman` (Menunggu Kurir→"Siap Dikirim",
+commerce. Pembuatan pesanan, pemotongan stok, pengiriman dan event awal berada dalam satu transaksi. Daftar dan detail tidak menulis data. Status pengiriman mengikuti `pesanan.status_pengiriman` (Menunggu Kurir→"Siap Dikirim",
 Diantar→"Dalam Perjalanan", Selesai→"Terkirim").
+
+Kedua endpoint PATCH memakai aturan dan riwayat yang sama. Transisi mundur,
+melompati tahap, penggantian kurir tanpa alasan dan aksi ganda ditolak dengan
+HTTP 422. Jika respons terputus, baca ulang status sebelum mengulang aksi.
+Gunakan `alih-kurir` untuk mengganti kurir yang sudah ditugaskan.
+
+`statusPembayaran` bernilai `Tagih di Tempat` untuk tunai sebelum diterima,
+`Belum Lunas` untuk kredit dengan saldo positif, atau `Lunas`. Angsuran dan
+nilai retur mengurangi sisa piutang. Pengiriman dapat berstatus `Terkirim`
+selama kredit masih berjalan. Status utama menjadi `Selesai` setelah pembayaran
+lunas dan barang diterima. Retur penuh tetap berstatus `Dikembalikan`.
 
 | Method | Path | Keterangan |
 |--------|------|-----------|
@@ -240,7 +271,12 @@ Definisi summary:
 - Pembelian (grand total incl. PPN, **termasuk pembelian kredit/tempo**), konsinyasi dibayar ke supplier, cash out, **pengeluaran pribadi (prive)** → pengeluaran.
 - **Laba bersih = totalPemasukan − totalPengeluaran.**
 
-Posisi aset (BARU — kumulatif s.d. akhir periode laporan):
+Periode dihitung dalam WIB. Batas atas SQL adalah awal hari berikutnya
+(eksklusif). Pembayaran supplier, angsuran pelanggan dan retur memakai
+`created_at` masing-masing. `periodeAkhir` pada respons tetap menunjukkan
+akhir hari terakhir.
+
+Posisi aset kumulatif hingga akhir periode laporan
 - `totalModalAwal` = Σ entri `modal_awal` s.d. akhir periode.
 - `totalPemasukanKumulatif` / `totalPengeluaranKumulatif` = arus kumulatif sejak awal waktu s.d. akhir periode (rumus sama dgn summary periode).
 - **`aset = totalModalAwal + totalPemasukanKumulatif − totalPengeluaranKumulatif`**.
@@ -258,3 +294,81 @@ Posisi aset (BARU — kumulatif s.d. akhir periode laporan):
 
 API key dipakai aplikasi POS via header `X-API-Key` pada `POST /pesanan` saat mode
 online aktif. Tanpa key valid → 401. Settings hanya superadmin (403 utk lainnya).
+
+## Shift kasir dan kas
+
+GET `/shift`, GET `/shift/[kode]` dan POST `/shift/buka`, `/shift/kas`,
+`/shift/tutup` memerlukan izin `pesanan` untuk sesi admin biasa. Superadmin
+dan perangkat POS dengan kunci valid tetap dapat mengaksesnya.
+
+Pada push POS, setiap item pesanan, angsuran dan retur dapat membawa
+`kodeShift` (maksimal 64 karakter). Kode merujuk shift saat uang berpindah,
+termasuk bila transaksi dikirim sebelum pembukaan shift sampai ke server.
+Untuk data tanpa kode, server memakai waktu pencatatan dan identitas kasir
+penjualan untuk pesanan dan retur, serta `dicatat_oleh` yang cocok dengan
+username untuk angsuran.
+
+`rekap.harapanKas` = modal awal + penjualan tunai + `rekap.angsuran` +
+kas masuk − kas keluar − refund selesai. Perhitungan menganggap seluruh
+angsuran dan refund melalui laci kas. POS menunda pengiriman penutupan
+selama transaksi berkode shift tersebut belum diterima server.
+
+Pengiriman ulang kas dengan `clientRef` dan rincian kas yang sama tetap
+mengembalikan catatan sebelumnya setelah tutup. Perubahan shift, tipe,
+jumlah, pencatat, atau catatan dengan referensi lama ditolak.
+
+## Sinkronisasi POS
+
+### Riwayat kredit dan retur
+
+`POST /pos/sync/riwayat` menerima kunci POS atau sesi dengan izin `pesanan`.
+Kirim `{"localIds":["uuid-pesanan"]}` berisi 1–100 ID lokal pesanan yang telah
+diterima server. Respons `data.pesanan` memuat `localId`, `noPesanan`, `status`,
+`pembayaran` dan `retur` selesai beserta item. ID yang tidak ditemukan tidak
+disertakan. POS memperingatkan pengguna jika daftar tidak lengkap.
+
+POS membaca semua kelompok pesanan tersinkron setiap putaran. Beban transfer
+bertambah mengikuti riwayat perangkat. Impor memakai ID server, `clientRef`
+angsuran dan `noRetur` untuk mengenali data yang sudah tercatat. Transaksi
+lokal yang belum diterima tetap di antrean. Penghapusan atau koreksi manual
+baris historis di database server tidak direplikasi oleh mekanisme ini.
+
+Pada `POST /pos/sync/push`, item `kreditPembayaran` dan `retur` menerima
+`terjadiAt` ISO 8601 dengan zona waktu. Tanpa waktu itu, server memakai waktu
+pencatatan. POS melengkapi antrean lama dari waktu transaksi SQLite bila ada.
+
+### Katalog
+
+`GET /sync/pull` menerima sesi admin atau `X-API-Key` POS yang valid.
+
+**Indeks untuk rekonsiliasi.** Panggil `GET /sync/pull?indeks=1&setelah=0`.
+`data.indeks` memuat `versi` (1), `setelah`, daftar ID `produk`, `produkSatuan`,
+`promo` (termasuk data nonaktif), dan `stok` berupa daftar
+`[idStok, produkSatuanId, qty]`. Teruskan `lanjut` sebagai `setelah` sampai
+`lanjut` bernilai null. Batas `limit` sama dengan pull biasa. Setiap sinkronisasi
+membaca seluruh indeks secara bertahap, sehingga biaya transfer mengikuti ukuran katalog.
+
+POS hanya membersihkan cache setelah semua halaman indeks valid. Riwayat dan
+antrean lokal tetap disimpan. Server lama yang merespons dengan delta biasa
+tidak mendukung pembersihan ini. Jika data berubah selama pembacaan beberapa
+halaman, sinkronisasi berikutnya memeriksa indeks kembali.
+
+**Pull data dan perubahan.** Gunakan permintaan terpisah tanpa `indeks`.
+Tanpa `since` server memulai unduhan penuh. Kirim `since` dalam ISO UTC untuk
+perubahan inklusif. `limit` berlaku per entitas, default 2.000 dan maksimal 5.000.
+
+1. Simpan data dengan upsert berdasarkan ID. Simpan `data.nextCursor` dalam
+   transaksi lokal yang sama dengan cache.
+2. Selama `nextCursor` tersedia, panggil `GET /sync/pull?cursor=<nextCursor>`.
+   Gunakan cursor apa adanya. Server melanjutkan setiap entitas di `truncated`
+   menurut waktu pembaruan dan ID. Entitas yang selesai mengembalikan array kosong.
+3. Setelah `nextCursor` bernilai null dan `truncated` kosong, simpan `data.next`
+   sebagai `since` berikutnya. Waktu ini tetap selama proses pagination.
+   Cursor rusak atau `since` yang berbeda dari cursor menghasilkan HTTP 422.
+
+Pada `POST /pos/sync/push`, gunakan kembali `localId` yang sama saat mengulang
+pesanan. Jika nomor bentrok, gunakan `noPesanan` hasil server untuk angsuran dan
+retur berikutnya. Dalam satu batch, server memetakan nomor tersebut. Setiap
+angsuran harus punya `clientRef` unik maksimal 64 karakter. Pengulangan referensi
+untuk pesanan dan nominal yang sama menghasilkan `duplicate: true` meski lunas.
+Periksa status setiap item karena batch dapat berhasil sebagian.

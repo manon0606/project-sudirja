@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createSupplier, listSupplier, parseListParams, validateSupplierCreate } from "@/lib/supplier-service";
 import type { CreateSupplierInput } from "@/lib/supplier-types";
 

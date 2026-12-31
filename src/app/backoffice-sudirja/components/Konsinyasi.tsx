@@ -1,16 +1,19 @@
 "use client";
+import { useCariProduk } from "./useCariProduk";
+import { usePemuatan } from "./usePemuatan";
+import { ambilSemuaHalaman } from "@/lib/ekspor-halaman";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
 import DatePicker from "./DatePicker";
 import { ApiClientError } from "@/lib/api-client";
 import {
-  bulkCreateKonsinyasi, createKonsinyasi, deleteKonsinyasi, downloadKonsinyasiCsv,
+  createKonsinyasi, deleteKonsinyasi, downloadKonsinyasiCsv,
   listKonsinyasi, returKonsinyasi, updateKonsinyasiStatus,
 } from "@/lib/konsinyasi-api";
 import { listSupplier } from "@/lib/supplier-api";
 import { listProduk } from "@/lib/product-api";
-import { parseCsv } from "./BulkUploadReference";
+import { parseCsv } from "@/lib/csv";
 import BulkUploadModal, { type BulkUploadFailure, type BulkUploadOutcome } from "./BulkUploadModal";
 import type { KonsinyasiDTO } from "@/lib/konsinyasi-types";
 import type { SupplierDTO } from "@/lib/supplier-types";
@@ -21,7 +24,6 @@ import {
   Download, Upload, Building2, Calendar, Undo2, AlertCircle
 } from "lucide-react";
 import { format } from "date-fns";
-import { id as localeId } from "date-fns/locale";
 import { fmtWib } from "@/lib/date-utils";
 
 type SortField = "no_konsinyasi" | "tanggal" | "supplier" | "status" | "created_at";
@@ -29,13 +31,6 @@ type SortDirection = "asc" | "desc" | null;
 
 function formatRp(n: number) {
   return `Rp ${n.toLocaleString('id-ID')}`;
-}
-
-function toLocalInput(d: string): string {
-  const dt = new Date(d);
-  if (Number.isNaN(dt.getTime())) return "";
-  const pad = (x: number) => String(x).padStart(2, "0");
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -66,27 +61,11 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
   const [catatan, setCatatan] = useState("");
   const [items, setItems] = useState<DraftItem[]>([]);
   const [searchQ, setSearchQ] = useState("");
-  const [results, setResults] = useState<ProdukDTO[]>([]);
+  const { results, searching, gagal } = useCariProduk(searchQ);
   const [showResults, setShowResults] = useState(false);
-  const [searching, setSearching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const productListRef = useRef<HTMLDivElement>(null);
-
-  // Search produk master (sku/nama) → auto harga jual = harga terkecil.
-  useEffect(() => {
-    if (!searchQ.trim()) { setResults([]); return; }
-    let cancelled = false;
-    setSearching(true);
-    const t = setTimeout(async () => {
-      try {
-        const res = await listProduk({ search: searchQ.trim(), pageSize: 6 });
-        if (!cancelled) setResults(res.items);
-      } catch { if (!cancelled) setResults([]); }
-      finally { if (!cancelled) setSearching(false); }
-    }, 300);
-    return () => { cancelled = true; clearTimeout(t); };
-  }, [searchQ]);
 
   // Auto-scroll ke item terbaru saat produk ditambahkan.
   useEffect(() => {
@@ -191,7 +170,7 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
     } finally { setBusy(false); }
   };
 
-  const inputStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' } as any;
+  const inputStyle = { color: '#1a0408', '--tw-ring-color': '#27b446' };
 
   return (
     <Modal onClose={onClose} className="bg-white rounded-2xl w-full max-w-6xl mx-4 h-[98vh] overflow-hidden shadow-2xl flex flex-col">
@@ -258,6 +237,7 @@ function CreateKonsinyasiModal({ onClose, onCreated, suppliers }: {
                 className="w-full pl-10 pr-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
                 style={inputStyle} />
               {searching && <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs" style={{ color: '#1a0408', opacity: 0.5 }}>Mencari...</span>}
+              {showResults && gagal && <p role="alert" className="text-sm text-red-700">Pencarian produk gagal. Coba lagi.</p>}
               {showResults && results.length > 0 && (
                 <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10 max-h-60 overflow-y-auto">
                   {results.map((p) => (
@@ -588,7 +568,7 @@ export default function Konsinyasi() {
     return () => clearTimeout(t);
   }, [search]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setError("");
     try {
@@ -597,14 +577,14 @@ export default function Konsinyasi() {
         status: statusFilter, dateFrom: dateFrom || undefined, dateTo: dateTo || undefined,
         sortBy: sortField ?? undefined, sortOrder: sortDirection ?? undefined,
       });
+      if (signal.aborted) return;
       setItems(result.items);
       setPagination(result.pagination);
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat data konsinyasi.");
-    } finally { setLoading(false); }
-  }, [pagination.page, pagination.pageSize, debouncedSearch, statusFilter, dateFrom, dateTo, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, [pagination.page, pagination.pageSize, debouncedSearch, statusFilter, dateFrom, dateTo, sortField, sortDirection]));
 
   // Pengembalian sisa konsinyasi (retur sebagian/penuh) dari grid.
   const prosesRetur = async (id: number, items: Array<{ id: number; qtyReturn: number }>) => {
@@ -731,11 +711,20 @@ export default function Konsinyasi() {
     }
   };
 
+  const [exporting, setExporting] = useState(false);
   const exportData = async () => {
+    setExporting(true);
     try {
-      const result = await listKonsinyasi({ page: 1, pageSize: 1000, search: debouncedSearch, status: statusFilter });
-      downloadKonsinyasiCsv(result.items);
-    } catch (e) { setError(e instanceof ApiClientError ? e.message : "Gagal export data."); }
+      const data = await ambilSemuaHalaman((halaman) => listKonsinyasi({
+        ...halaman, search: debouncedSearch,
+        status: statusFilter,
+        dateFrom: dateFrom || undefined, dateTo: dateTo || undefined,
+        sortBy: sortField ?? undefined, sortOrder: sortDirection ?? undefined,
+      }));
+      downloadKonsinyasiCsv(data);
+    } catch (e) { setError(e instanceof Error ? e.message : "Gagal export data."); } finally {
+      setExporting(false);
+    }
   };
 
   const pageNumbers = useMemo(() => {
@@ -765,7 +754,7 @@ export default function Konsinyasi() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <button onClick={() => void exportData()}
+              <button disabled={exporting} aria-busy={exporting} onClick={() => void exportData()}
                 className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-all hover:opacity-90"
                 style={{ borderColor: '#27b446', color: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}
                 title="Export seluruh data konsinyasi (CSV)">
@@ -815,12 +804,12 @@ export default function Konsinyasi() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
               <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Cari no. konsinyasi atau supplier..."
                 className="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any} />
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }} />
             </div>
             <div className="relative">
               <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPagination((p) => ({ ...p, page: 1 })); }}
                 className="appearance-none pl-3 pr-8 py-2 rounded-lg border-2 focus:outline-none focus:ring-2 cursor-pointer"
-                style={{ color: '#1a0408', borderColor: '#27b446', '--tw-ring-color': '#27b446' } as any}>
+                style={{ color: '#1a0408', borderColor: '#27b446', '--tw-ring-color': '#27b446' }}>
                 <option value="">Semua Status</option>
                 <option value="aktif">Aktif</option>
                 <option value="selesai">Selesai</option>
@@ -846,14 +835,14 @@ export default function Konsinyasi() {
                 <DatePicker value={dateFrom} max={dateTo || undefined}
                   onChange={(v) => { setDateFrom(v); if (dateTo && v && v > dateTo) setDateTo(""); setPagination((p) => ({ ...p, page: 1 })); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any} />
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }} />
               </div>
               <div className="flex-1">
                 <label className="block mb-2 text-sm" style={{ color: '#1a0408' }}>Sampai Tanggal</label>
                 <DatePicker value={dateTo} min={dateFrom || undefined}
                   onChange={(v) => { setDateTo(v); if (dateFrom && v && v < dateFrom) setDateFrom(""); setPagination((p) => ({ ...p, page: 1 })); }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any} />
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }} />
               </div>
             </div>
           )}
@@ -942,7 +931,7 @@ export default function Konsinyasi() {
                     <div className="relative">
                       <select value={pagination.pageSize} onChange={(e) => { setPagination((p) => ({ ...p, pageSize: Number(e.target.value), page: 1 })); }}
                         className="appearance-none pl-3 pr-8 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 cursor-pointer"
-                        style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}>
+                        style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}>
                         <option value={10}>10</option><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option>
                       </select>
                       <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" style={{ color: '#1a0408', opacity: 0.6 }} />

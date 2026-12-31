@@ -1,3 +1,4 @@
+import type { KonsinyasiDTO } from "../../src/lib/konsinyasi-types.ts";
 import { test, before } from "node:test";
 import { api, login, registerAdmin, expectOk, expectFail, resetSession, getBaseUrl, getSessionCookie, assert, uid } from "./harness.mjs";
 
@@ -24,14 +25,14 @@ const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * dan terakhir pakai entitas mana pun yang tersedia (hanya perlu referensi valid).
  */
 async function seedMaster(
-  buat: () => Promise<{ status: number; json: any }>,
+  buat: () => ReturnType<typeof api>,
   listPath: string,
   kunci: string,
   nilai: string,
 ) {
   const cariDiList = async () => {
     const list = await api("GET", listPath);
-    return (list.json?.data?.items ?? []).find((x: any) => x[kunci] === nilai) ?? null;
+    return (list.json?.data?.items ?? []).find((x: Record<string, unknown>) => x[kunci] === nilai) ?? null;
   };
   for (let i = 0; i < 5; i++) {
     const r = await buat();
@@ -155,12 +156,12 @@ test("TC-KONSINYASI-02 create menambah stok sesuai qtyKonsinyasi", async () => {
 test("TC-KONSINYASI-03 list + filter status & search noKonsinyasi", async () => {
   const dibuat = await buatKonsinyasi();
   const list = expectOk(await api("GET", "/konsinyasi?status=aktif&pageSize=100"), 200, "list aktif");
-  assert.ok(list.items.every((k: any) => k.status === "aktif"), "semua hasil filter berstatus aktif");
-  assert.ok(list.items.some((k: any) => k.id === dibuat.id), "konsinyasi baru tampil di daftar");
+  assert.ok(list.items.every((k: KonsinyasiDTO) => k.status === "aktif"), "semua hasil filter berstatus aktif");
+  assert.ok(list.items.some((k: KonsinyasiDTO) => k.id === dibuat.id), "konsinyasi baru tampil di daftar");
 
   const cari = expectOk(await api("GET", `/konsinyasi?search=${encodeURIComponent(dibuat.noKonsinyasi)}&pageSize=10`), 200, "search noKonsinyasi");
-  assert.ok(cari.items.some((k: any) => k.id === dibuat.id), "search noKonsinyasi menemukan data");
-  assert.ok(cari.items.every((k: any) => k.noKonsinyasi === dibuat.noKonsinyasi), "hasil search tersaring ke nomor tsb");
+  assert.ok(cari.items.some((k: KonsinyasiDTO) => k.id === dibuat.id), "search noKonsinyasi menemukan data");
+  assert.ok(cari.items.every((k: KonsinyasiDTO) => k.noKonsinyasi === dibuat.noKonsinyasi), "hasil search tersaring ke nomor tsb");
 
   const detail = expectOk(await api("GET", `/konsinyasi/${dibuat.id}`), 200, "detail konsinyasi");
   assert.equal(detail.noKonsinyasi, dibuat.noKonsinyasi);
@@ -392,4 +393,33 @@ test("TC-KONSINYASI-16 id non-angka pada GET/PATCH/retur/DELETE ditolak (422, pe
   const nol = await api("DELETE", "/konsinyasi/0");
   const errNol = expectFail(nol, 422, "VALIDATION_ERROR", "DELETE id=0");
   assert.equal(errNol.message, "ID konsinyasi tidak valid.");
+});
+
+test("retur konsinyasi paralel dan baris ganda tidak melampaui sisa", async () => {
+  const order = await buatKonsinyasi();
+  const path = `/konsinyasi/${order.id}/retur`;
+  const item = { id: order.items[0].id, qtyReturn: 3 };
+  const awal = await stokSekarang();
+  assert.equal((await api("POST", path, { items: [item, item] })).status, 422);
+  const kirim = () => api("POST", path, { items: [item] });
+  assert.deepEqual((await Promise.all([kirim(), kirim()])).map(r => r.status).sort(), [200, 422]);
+  assert.equal(await stokSekarang(), awal - 3);
+});
+
+test("retur dua satuan bernama dan berharga sama memulihkan stok per satuan", async () => {
+  await buatKonsinyasi({ items: [ctx.produkSatuanId, ctx.dusSatuanId].map(produkSatuanId => ({
+    produkSatuanId, sku: ctx.sku, namaProduk: ctx.namaProduk, qtyKonsinyasi: 2, hargaBeli: 100, hargaJual: 200,
+  })) });
+  const stok = async () => expectOk(await api("GET", `/stok/${ctx.sku}`), 200, "stok").satuan.map((s: { qty: number }) => s.qty);
+  const awal = await stok();
+  const item = { namaProduk: ctx.namaProduk, qty: 1, harga: 200 };
+  const order = expectOk(await api("POST", "/pesanan", {
+    metodeBayar: "Tunai", items: [ctx.produkSatuanId, ctx.dusSatuanId].map(produkSatuanId => ({ ...item, produkSatuanId })),
+  }), 201, "jual dua satuan");
+  const kembali = (pesananItemId?: number) => api("POST", `/pesanan/${order.noPesanan}/retur`, {
+    tipe: "sebagian", alasan: "uji satuan", items: [{ ...item, pesananItemId }],
+  });
+  assert.equal((await kembali()).status, 422);
+  for (const baris of order.items) assert.equal((await kembali(baris.id)).status, 201);
+  assert.deepEqual(await stok(), awal);
 });

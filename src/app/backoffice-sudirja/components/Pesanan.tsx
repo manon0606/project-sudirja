@@ -1,28 +1,19 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { hitungRetur } from "@/lib/retur-calculation";
 import AdminSidebar from "./AdminSidebar";
+import { useOutsideClickClose } from "./useOutsideClickClose";
 import Modal from "./Modal";
 import DatePicker from "./DatePicker";
 import { ApiClientError } from "@/lib/api-client";
-import {
-  listPesanan,
-  createPesanan,
-  createRetur,
-  searchPesananProduk,
-} from "@/lib/pesanan-api";
-import { validatePromoVoucher } from "@/lib/promo-api";
-import { listPelanggan } from "@/lib/pelanggan-api";
-import type { PelangganDTO } from "@/lib/pelanggan-types";
-import type { PesananDTO, PesananProdukOption } from "@/lib/pesanan-types";
-import {
-  Search, Calendar, ArrowUpDown, ArrowUp, ArrowDown,
-  X, ChevronLeft, ChevronRight, ChevronDown, Plus, Minus, Trash2,
-  RotateCcw, AlertTriangle, CheckCircle2, Printer, Download
-} from "lucide-react";
+import { listPesanan, getPesanan, createRetur } from "@/lib/pesanan-api";
+import type { PesananDTO } from "@/lib/pesanan-types";
+import { Search, Calendar, ArrowUpDown, ArrowUp, ArrowDown, X, ChevronLeft, ChevronRight, ChevronDown, Plus, RotateCcw, AlertTriangle, CheckCircle2, Printer, Download } from "lucide-react";
 import { fmtWib } from "@/lib/date-utils";
-import { format } from "date-fns";
-import { id } from "date-fns/locale";
-import ReceiptModal from "./ReceiptModal";
+import dynamic from "next/dynamic";
+
+const CreateOrderModal = dynamic(() => import("./CreateOrderModal"));
 
 function getPaymentBadge(method: string) {
   if (method === "Tunai") return { bg: "#fef3c7", text: "#92400e" };
@@ -47,26 +38,6 @@ function getStatusBadge(status: string) {
 
 type SortField = "no_pesanan" | "created_at" | "kasir_nama" | "total" | "metode_bayar";
 type SortDirection = "asc" | "desc" | null;
-
-// Tutup panel/popover saat klik di luar (di luar panel & pemicunya).
-// Kalender DatePicker di-portal ke <body> dan menghentikan propagasi
-// mousedown-nya sendiri, jadi interaksi dengannya tidak ikut menutup panel.
-function useOutsideClickClose(
-  ref: { current: HTMLElement | null },
-  onOutside: () => void,
-  extraRef?: { current: HTMLElement | null },
-) {
-  useEffect(() => {
-    const handleDown = (e: MouseEvent) => {
-      const t = e.target as Element | null;
-      if (t && typeof t.closest === "function" && t.closest('body > [style*="z-index: 99999"]')) return;
-      if (t && (ref.current?.contains(t) || extraRef?.current?.contains(t))) return;
-      onOutside();
-    };
-    document.addEventListener("mousedown", handleDown);
-    return () => document.removeEventListener("mousedown", handleDown);
-  }, [ref, extraRef, onOutside]);
-}
 
 export default function Pesanan() {
 
@@ -103,7 +74,7 @@ export default function Pesanan() {
   }, [searchId]);
 
   // Load data dari API (server-side search/filter/sort/pagination).
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -116,18 +87,16 @@ export default function Pesanan() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection === "desc" ? "desc" : "asc",
       });
+      if (signal.aborted) return;
       setOrders(result.items);
       setPagination(prev => ({ ...prev, total: result.pagination.total, totalPages: result.pagination.totalPages }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : "Gagal memuat data pesanan.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, dateFrom, dateTo, sortField, sortDirection, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, dateFrom, dateTo, sortField, sortDirection, pagination.page, pagination.pageSize]));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -276,7 +245,7 @@ export default function Pesanan() {
                   style={{ 
                     color: '#1a0408',
                     '--tw-ring-color': '#27b446'
-                  } as any}
+                  }}
                 />
               </div>
             </div>
@@ -333,7 +302,7 @@ export default function Pesanan() {
                   style={{
                     color: '#1a0408',
                     '--tw-ring-color': '#27b446'
-                  } as any}
+                  }}
                 />
               </div>
               <div className="w-full sm:w-auto sm:flex-1">
@@ -352,7 +321,7 @@ export default function Pesanan() {
                   style={{
                     color: '#1a0408',
                     '--tw-ring-color': '#27b446'
-                  } as any}
+                  }}
                 />
               </div>
             </div>
@@ -509,7 +478,7 @@ export default function Pesanan() {
                       style={{
                         color: '#1a0408',
                         '--tw-ring-color': '#27b446'
-                      } as any}
+                      }}
                     >
                       <option value={10}>10</option>
                       <option value={25}>25</option>
@@ -588,7 +557,7 @@ export default function Pesanan() {
         <OrderDetailModal
           order={selectedOrder}
           onClose={() => setSelectedOrder(null)}
-          onRetur={() => setReturOrder(selectedOrder)}
+          onRetur={setReturOrder}
         />
       )}
 
@@ -619,10 +588,29 @@ export default function Pesanan() {
 interface OrderDetailModalProps {
   order: PesananDTO;
   onClose: () => void;
-  onRetur: () => void;
+  onRetur: (detail: PesananDTO) => void;
 }
 
 function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
+  const [loadingRetur, setLoadingRetur] = useState(false);
+  const [pesanRetur, setPesanRetur] = useState("");
+  async function bukaRetur() {
+    setLoadingRetur(true);
+    try {
+      const detail = await getPesanan(order.noPesanan, true);
+      const qty = detail.riwayatRetur?.qty;
+      if (!qty) throw new Error();
+      if (detail.items.every((i) => i.qty <= (qty[i.id] ?? 0))) {
+        setPesanRetur("Semua barang sudah diretur.");
+        return;
+      }
+      onRetur(detail);
+    } catch {
+      setPesanRetur("Riwayat retur tidak dapat dimuat. Periksa pesanan dan coba lagi.");
+    } finally {
+      setLoadingRetur(false);
+    }
+  }
   // Total & diskon dihitung server & tersimpan di DTO.
   const subtotalAmount = order.subtotal;
   const discountAmount = order.diskonAmount;
@@ -694,7 +682,9 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
                 <tbody>
                   {order.items.map((item, index) => (
                     <tr key={index} className="border-t border-gray-200">
-                      <td className="px-4 py-3" style={{ color: '#1a0408' }}>{item.namaProduk}</td>
+                      <td className="px-4 py-3" style={{ color: '#1a0408' }}>{item.namaProduk} {item.satuanNama}
+                        {!!item.selisihStok && <p className="text-xs text-amber-800">Selisih stok saat sinkronisasi {item.selisihStok}</p>}
+                      </td>
                       <td className="px-4 py-3 text-center" style={{ color: '#1a0408' }}>{item.qty}</td>
                       <td className="px-4 py-3 text-right" style={{ color: '#1a0408' }}>
                         Rp {item.harga.toLocaleString('id-ID')}
@@ -804,10 +794,12 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
 
         {/* Footer */}
         <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center gap-3">
-          {/* Retur — hanya untuk pesanan berstatus Selesai */}
-          {order.status === "Selesai" && (
+          {pesanRetur && <p role="alert">{pesanRetur}</p>}
+          {(order.status === "Selesai" || order.status === "Dikembalikan" ||
+            (order.status === "Diproses" && order.metodeBayar.startsWith("Kredit"))) && (
             <button
-              onClick={onRetur}
+              disabled={loadingRetur}
+              onClick={bukaRetur}
               className="flex items-center gap-2 px-5 py-3 rounded-lg border-2 transition-colors hover:bg-orange-50"
               style={{ borderColor: '#27b446', color: '#27b446' }}
             >
@@ -863,13 +855,19 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
 
+  const riwayat = order.riwayatRetur!;
+  const tersedia = order.items.map((item) => ({
+    ...item, qty: item.qty - (riwayat.qty[item.id] ?? 0),
+  })).filter((item) => item.qty > 0);
   const selectedItems = returnType === "semua"
-    ? order.items.map((item, i) => ({ ...item, returnQty: item.qty, index: i }))
-    : order.items
+    ? tersedia.map((item, i) => ({ ...item, returnQty: item.qty, index: i }))
+    : tersedia
         .map((item, i) => ({ ...item, returnQty: (quantities[i] as number) || 0, index: i }))
         .filter((_, i) => checkedItems.has(i));
 
-  const totalRefund = selectedItems.reduce((sum, item) => sum + item.harga * item.returnQty, 0);
+  const { totalRefund, subtotal, nilai } = hitungRetur(
+    order.total, order.items, riwayat, selectedItems.map((i) => ({ id: i.id, qty: i.returnQty })),
+  );
 
   const canGoStep2 = returnType !== null;
   const canGoStep3 = reason !== "" &&
@@ -882,6 +880,8 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
     try {
       const retur = await createRetur(order.noPesanan, {
         tipe: returnType,
+        refundPratinjau: totalRefund,
+        qtyReturSebelumnya: Object.values(riwayat.qty).reduce((sum, qty) => sum + qty, 0),
         alasan: reason,
         catatan: notes || null,
         items: selectedItems.map(item => ({
@@ -953,7 +953,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                   {
                     value: "semua" as const,
                     title: "Semua Produk",
-                    desc: "Semua produk dalam pesanan ini akan diretur dengan jumlah penuh.",
+                    desc: "Semua barang yang belum diretur akan dikembalikan.",
                   },
                 ]).map(opt => (
                   <button
@@ -989,7 +989,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
               <p className="mb-5" style={{ color: '#1a0408', opacity: 0.7 }}>
                 {returnType === "sebagian"
                   ? "Centang produk yang ingin diretur, lalu masukkan jumlahnya. Gunakan tombol Max untuk mengisi jumlah maksimal."
-                  : "Semua produk akan diretur dengan jumlah maksimal sesuai data pembelian."}
+                  : "Semua barang yang belum diretur akan dikembalikan."}
               </p>
 
               {/* Product table */}
@@ -1007,7 +1007,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    {order.items.map((item, i) => {
+                    {tersedia.map((item, i) => {
                       const isChecked = checkedItems.has(i);
                       const qty = quantities[i];
                       return (
@@ -1022,7 +1022,8 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                                   onChange={e => {
                                     setCheckedItems(prev => {
                                       const s = new Set(prev);
-                                      e.target.checked ? s.add(i) : s.delete(i);
+                                      if (e.target.checked) s.add(i);
+                                      else s.delete(i);
                                       return s;
                                     });
                                   }}
@@ -1047,7 +1048,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                           <td className="px-4 py-3" style={{ color: '#1a0408' }}>
                             <p>{item.namaProduk}</p>
                             <p className="text-xs mt-0.5" style={{ opacity: 0.5 }}>
-                              Rp {item.harga.toLocaleString('id-ID')} / pcs
+                              Rp {item.harga.toLocaleString('id-ID')} / {item.satuanNama ?? "pcs"}
                             </p>
                           </td>
                           <td className="px-4 py-3 text-center" style={{ color: '#1a0408' }}>{item.qty}</td>
@@ -1121,7 +1122,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                     value={reason}
                     onChange={e => setReason(e.target.value)}
                     className="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 appearance-none"
-                    style={{ color: reason ? '#1a0408' : '#9ca3af', '--tw-ring-color': '#27b446' } as any}
+                    style={{ color: reason ? '#1a0408' : '#9ca3af', '--tw-ring-color': '#27b446' }}
                   >
                     <option value="">-- Pilih alasan retur --</option>
                     {RETURN_REASONS.map(r => <option key={r} value={r}>{r}</option>)}
@@ -1137,7 +1138,7 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                     value={notes}
                     onChange={e => setNotes(e.target.value)}
                     className="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 resize-none"
-                    style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                    style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                   />
                 </div>
               </div>
@@ -1180,17 +1181,20 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
                     <div>
                       <p style={{ color: '#1a0408' }}>{item.namaProduk}</p>
                       <p className="text-xs mt-0.5" style={{ color: '#1a0408', opacity: 0.5 }}>
-                        {item.returnQty} pcs × Rp {item.harga.toLocaleString('id-ID')}
+                        {item.returnQty} {item.satuanNama ?? "pcs"} setelah diskon
                       </p>
                     </div>
                     <p style={{ color: '#27b446', fontWeight: 600 }}>
-                      Rp {(item.harga * item.returnQty).toLocaleString('id-ID')}
+                      Rp {subtotal[i].toLocaleString('id-ID')}
                     </p>
                   </div>
                 ))}
+                {nilai > totalRefund && <div className="flex justify-between px-4 py-3">
+                  <span>Pengurangan tagihan</span><span>Rp {(nilai - totalRefund).toLocaleString("id-ID")}</span>
+                </div>}
                 <div className="flex justify-between items-center px-4 py-3"
                   style={{ backgroundColor: 'rgba(39,180,70,0.07)', borderTop: '2px solid #fed7aa' }}>
-                  <span style={{ color: '#000000', fontWeight: 600 }}>Total Pengembalian</span>
+                  <span style={{ color: '#000000', fontWeight: 600 }}>Dana dikembalikan</span>
                   <span style={{ color: '#27b446', fontWeight: 700, fontSize: '18px' }}>
                     Rp {totalRefund.toLocaleString('id-ID')}
                   </span>
@@ -1257,728 +1261,6 @@ function ReturnModal({ order, onClose, onSubmit }: ReturnModalProps) {
             </>
           )}
         </div>
-    </Modal>
-  );
-}
-
-// ─── Create Order Modal ───────────────────────────────────────────────────────
-
-interface CreateOrderModalProps {
-  onClose: () => void;
-  /** Dipanggil setelah pesanan berhasil dibuat (utk me-refresh grid). */
-  onCreated?: () => void;
-}
-
-function CreateOrderModal({ onClose, onCreated }: CreateOrderModalProps) {
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedItems, setSelectedItems] = useState<Array<{
-    produkId: number | null;
-    produkSatuanId: number | null;
-    satuanNama: string | null;
-    satuanOptions: Array<{ produkSatuanId: number; satuanNama: string; harga: number }>;
-    name: string;
-    price: number;
-    quantity: number;
-  }>>([]);
-  const [voucherCode, setVoucherCode] = useState("");
-  const [voucherInfo, setVoucherInfo] = useState<{ valid: boolean; message: string; diskonAmount?: number; tipe?: string; nilaiDiskon?: number; maksimalDiskon?: number | null } | null>(null);
-  const [validatingVoucher, setValidatingVoucher] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState("Tunai");
-  const [showPaymentDropdown, setShowPaymentDropdown] = useState(false);
-  const [kreditPeriod, setKreditPeriod] = useState("");
-  const [showReceipt, setShowReceipt] = useState(false);
-  const [showSearchResults, setShowSearchResults] = useState(false);
-  const [searchResults, setSearchResults] = useState<PesananProdukOption[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState("");
-  // Tipe pesanan: offline (POS, default) / commerce (toko online).
-  const [orderType, setOrderType] = useState<"offline" | "commerce">("offline");
-  // Pelanggan terpilih (dari master pelanggan) — wajib utk commerce.
-  const [selectedPelanggan, setSelectedPelanggan] = useState<PelangganDTO | null>(null);
-  const [pelangganQuery, setPelangganQuery] = useState("");
-  const [pelangganResults, setPelangganResults] = useState<PelangganDTO[]>([]);
-  const [showPelangganResults, setShowPelangganResults] = useState(false);
-  const [pelangganSearching, setPelangganSearching] = useState(false);
-
-  // Dropdown/popover di form ini: tertutup saat klik di luar.
-  const paymentDropdownRef = useRef<HTMLDivElement>(null);
-  useOutsideClickClose(paymentDropdownRef, () => setShowPaymentDropdown(false));
-  const searchResultsRef = useRef<HTMLDivElement>(null);
-  useOutsideClickClose(searchResultsRef, () => setShowSearchResults(false));
-  const pelangganResultsRef = useRef<HTMLDivElement>(null);
-  useOutsideClickClose(pelangganResultsRef, () => setShowPelangganResults(false));
-
-  // Cari pelanggan dari master (utk tipe commerce) — debounce.
-  useEffect(() => {
-    if (orderType !== "commerce") {
-      setPelangganResults([]);
-      return;
-    }
-    if (!pelangganQuery.trim()) {
-      setPelangganResults([]);
-      return;
-    }
-    let cancelled = false;
-    setPelangganSearching(true);
-    const timer = setTimeout(async () => {
-      try {
-        const result = await listPelanggan({ search: pelangganQuery.trim(), pageSize: 8 });
-        if (!cancelled) setPelangganResults(result.items);
-      } catch {
-        if (!cancelled) setPelangganResults([]);
-      } finally {
-        if (!cancelled) setPelangganSearching(false);
-      }
-    }, 300);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [pelangganQuery, orderType]);
-
-  // Cari produk dari API (debounce sederhana per ketikan).
-  useEffect(() => {
-    if (!searchQuery.trim()) {
-      setSearchResults([]);
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const result = await searchPesananProduk(searchQuery.trim(), 5);
-        if (!cancelled) setSearchResults(result);
-      } catch {
-        if (!cancelled) setSearchResults([]);
-      } finally {
-        if (!cancelled) setSearching(false);
-      }
-    }, 300);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [searchQuery]);
-
-  // Calculate totals
-  const subtotal = selectedItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-
-  // Validasi voucher via API setiap kode / subtotal berubah (debounce).
-  useEffect(() => {
-    if (!voucherCode.trim()) {
-      setVoucherInfo(null);
-      setValidatingVoucher(false);
-      return;
-    }
-    let cancelled = false;
-    setValidatingVoucher(true);
-    const timer = setTimeout(async () => {
-      try {
-        const result = await validatePromoVoucher(voucherCode.trim(), subtotal);
-        if (!cancelled) {
-          setVoucherInfo(result.valid
-            ? { valid: true, message: result.message, diskonAmount: result.promo?.diskonAmount, tipe: result.promo?.tipe, nilaiDiskon: result.promo?.nilaiDiskon, maksimalDiskon: result.promo?.maksimalDiskon }
-            : { valid: false, message: result.message });
-        }
-      } catch {
-        if (!cancelled) setVoucherInfo({ valid: false, message: "Gagal memvalidasi voucher." });
-      } finally {
-        if (!cancelled) setValidatingVoucher(false);
-      }
-    }, 350);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [voucherCode, subtotal]);
-
-  const discountAmount = voucherInfo?.valid ? (voucherInfo.diskonAmount ?? 0) : 0;
-  const discountLabel = voucherInfo?.valid && voucherCode
-    ? `Voucher (${voucherCode.trim().toUpperCase()})`
-    : "Diskon";
-  const total = subtotal - discountAmount;
-
-  // Identitas baris = produk + satuan. Produk sama dgn satuan berbeda
-  // (mis. Indomie rebus — Dus lalu Pcs) tetap jadi 2 baris terpisah.
-  const itemKey = (produkId: number | null, produkSatuanId: number | null) =>
-    `${produkId ?? "x"}||${produkSatuanId ?? "x"}`;
-
-  const handleAddProduct = (product: PesananProdukOption) => {
-    setSelectedItems(items => {
-      const barisProdukIni = items.filter(item => item.produkId === product.produkId);
-      const satuanTerpakai = barisProdukIni.map(item => item.produkSatuanId);
-      // Satuan default = opsi pertama yang belum dipakai baris lain utk produk ini.
-      // Contoh: Indomie sudah ada dgn satuan Dus → klik lagi membuat baris baru dgn Pcs.
-      const defSat = product.satuan.find(o => !satuanTerpakai.includes(o.produkSatuanId))
-        ?? product.satuan[0]
-        ?? null;
-      const defSatuanId = defSat ? defSat.produkSatuanId : null;
-      const existing = items.find(
-        item => item.produkId === product.produkId && item.produkSatuanId === defSatuanId
-      );
-      if (existing) {
-        // Produk + satuan identik → merge (qty naik), bukan baris ganda.
-        const key = itemKey(existing.produkId, existing.produkSatuanId);
-        return items.map(item =>
-          itemKey(item.produkId, item.produkSatuanId) === key
-            ? { ...item, quantity: item.quantity + 1 }
-            : item
-        );
-      }
-      // Produk sama + satuan berbeda → baris baru (qty & harga sendiri).
-      return [...items, {
-        produkId: product.produkId,
-        produkSatuanId: defSatuanId,
-        satuanNama: defSat ? defSat.satuanNama : null,
-        satuanOptions: product.satuan,
-        name: product.nama,
-        price: defSat ? defSat.harga : product.harga,
-        quantity: 1
-      }];
-    });
-    setSearchQuery("");
-    setShowSearchResults(false);
-  };
-
-  const handleChangeSatuan = (index: number, psId: number) => {
-    setSelectedItems(items => {
-      const target = items[index];
-      if (!target) return items;
-      // Satuan itu sudah dipakai baris lain utk produk yang sama → duplikat murni, tolak.
-      const dipakaiBarisLain = items.some((item, i) =>
-        i !== index && item.produkId === target.produkId && item.produkSatuanId === psId
-      );
-      if (dipakaiBarisLain) return items;
-      const opt = target.satuanOptions.find(o => o.produkSatuanId === psId);
-      return items.map((item, i) =>
-        i === index
-          ? {
-              ...item,
-              produkSatuanId: psId,
-              satuanNama: opt ? opt.satuanNama : item.satuanNama,
-              price: opt ? opt.harga : item.price,
-            }
-          : item
-      );
-    });
-  };
-
-  const handleIncreaseQuantity = (index: number) => {
-    setSelectedItems(items =>
-      items.map((item, i) => (i === index ? { ...item, quantity: item.quantity + 1 } : item))
-    );
-  };
-
-  const handleDecreaseQuantity = (index: number) => {
-    setSelectedItems(items =>
-      items.map((item, i) =>
-        i === index && item.quantity > 1 ? { ...item, quantity: item.quantity - 1 } : item
-      )
-    );
-  };
-
-  const handleRemoveItem = (index: number) => {
-    setSelectedItems(items => items.filter((_, i) => i !== index));
-  };
-
-  const handleSubmit = async () => {
-    if (selectedItems.length === 0) {
-      alert("Harap tambahkan minimal 1 produk");
-      return;
-    }
-    setSubmitting(true);
-    setSubmitError("");
-    try {
-      if (orderType === "commerce" && !selectedPelanggan) {
-        setSubmitError("Pilih pelanggan terlebih dahulu untuk pesanan commerce.");
-        setSubmitting(false);
-        return;
-      }
-      await createPesanan({
-        items: selectedItems.map(i => ({
-          produkId: i.produkId,
-          produkSatuanId: i.produkSatuanId,
-          namaProduk: i.name,
-          qty: i.quantity,
-          harga: i.price,
-        })),
-        metodeBayar: paymentMethod === "Kredit" && kreditPeriod
-          ? `Kredit — ${kreditPeriod}`
-          : paymentMethod,
-        periodeKredit: paymentMethod === "Kredit" ? kreditPeriod || null : null,
-        voucher: voucherCode || null,
-        asal: orderType,
-        pelangganId: orderType === "commerce" ? selectedPelanggan!.id : undefined,
-      });
-      setShowReceipt(true);
-    } catch (err) {
-      setSubmitError(err instanceof ApiClientError ? err.message : "Gagal membuat pesanan.");
-      setSubmitting(false);
-    }
-  };
-
-  const paymentMethods = ["Tunai", "QRIS", "Bank Transfer", "Kredit"];
-  const kreditPeriods = ["Bayar Bulan Depan", "Cicil 3 Bulan", "Cicil 6 Bulan", "Cicil 12 Bulan"];
-
-  return (
-    <Modal onClose={onClose} className="bg-white rounded-2xl w-full max-w-3xl mx-4 max-h-[90vh] overflow-hidden shadow-2xl">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-          <h2 style={{ color: '#000000' }}>Buat Pesanan Manual</h2>
-          <button
-            onClick={onClose}
-            className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
-            style={{ color: '#1a0408' }}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="overflow-y-auto max-h-[calc(90vh-160px)] px-6 py-4">
-          <div className="space-y-6">
-            {submitError && (
-              <div className="px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
-                <p className="text-sm" style={{ color: '#991b1b' }}>⚠ {submitError}</p>
-              </div>
-            )}
-            {/* Tipe Pesanan */}
-            <div>
-              <label className="block mb-2" style={{ color: '#000000' }}>
-                Tipe Pesanan
-              </label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => { setOrderType("offline"); setSelectedPelanggan(null); setPelangganQuery(""); }}
-                  className="p-4 rounded-lg border-2 transition-colors text-left"
-                  style={{
-                    borderColor: orderType === "offline" ? '#27b446' : '#e5e7eb',
-                    backgroundColor: orderType === "offline" ? 'rgba(39, 180, 70, 0.04)' : 'white'
-                  }}
-                >
-                  <p className="font-medium flex items-center gap-2" style={{ color: '#000000' }}>
-                    🏪 Offline / POS
-                  </p>
-                  <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-                    Pesanan langsung di kasir/toko
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOrderType("commerce")}
-                  className="p-4 rounded-lg border-2 transition-colors text-left"
-                  style={{
-                    borderColor: orderType === "commerce" ? '#27b446' : '#e5e7eb',
-                    backgroundColor: orderType === "commerce" ? 'rgba(39, 180, 70, 0.04)' : 'white'
-                  }}
-                >
-                  <p className="font-medium flex items-center gap-2" style={{ color: '#000000' }}>
-                    🛒 Commerce / Online
-                  </p>
-                  <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-                    Pesanan dari toko online (wajib pelanggan)
-                  </p>
-                </button>
-              </div>
-            </div>
-
-            {/* Pilih Pelanggan (commerce) */}
-            {orderType === "commerce" && (
-              <div>
-                <label className="block mb-2" style={{ color: '#000000' }}>
-                  Pelanggan <span style={{ color: '#e40b18' }}>*</span>
-                </label>
-                {selectedPelanggan ? (
-                  <div className="p-3 rounded-lg border-2 flex items-center gap-3"
-                    style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.04)' }}>
-                    <div className="flex-1">
-                      <p style={{ color: '#000000' }}>
-                        {selectedPelanggan.nama}
-                        <span className="ml-2 px-2 py-0.5 rounded-full text-xs font-mono" style={{ backgroundColor: '#f3f4f6', color: '#27b446' }}>
-                          {selectedPelanggan.kode}
-                        </span>
-                      </p>
-                      <p className="text-sm" style={{ color: '#1a0408', opacity: 0.6 }}>
-                        {[selectedPelanggan.telepon, selectedPelanggan.email].filter(Boolean).join(" · ") || "—"}
-                        {selectedPelanggan.kecamatan ? ` · ${selectedPelanggan.kecamatan}` : ""}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => { setSelectedPelanggan(null); setPelangganQuery(""); }}
-                      className="p-2 rounded-lg border transition-colors"
-                      style={{ borderColor: '#e40b18', color: '#e40b18' }}
-                      title="Ganti pelanggan"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                ) : (
-                  <div ref={pelangganResultsRef} className="relative">
-                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
-                    <input
-                      type="text"
-                      placeholder="Cari nama, telepon, atau kode pelanggan..."
-                      value={pelangganQuery}
-                      onChange={(e) => { setPelangganQuery(e.target.value); setShowPelangganResults(true); }}
-                      onFocus={() => setShowPelangganResults(true)}
-                      className="w-full pl-10 pr-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                      style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
-                    />
-                    {pelangganSearching && (
-                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm" style={{ color: '#1a0408', opacity: 0.5 }}>
-                        Mencari...
-                      </span>
-                    )}
-                    {showPelangganResults && pelangganResults.length > 0 && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-20 max-h-64 overflow-y-auto">
-                        {pelangganResults.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => { setSelectedPelanggan(p); setPelangganResults([]); setShowPelangganResults(false); }}
-                            className="w-full px-4 py-3 text-left hover:bg-gray-50 transition-colors border-b border-gray-100 last:border-b-0"
-                          >
-                            <div className="flex justify-between items-center">
-                              <div>
-                                <p style={{ color: '#1a0408' }}>{p.nama}</p>
-                                <p className="text-sm" style={{ color: '#1a0408', opacity: 0.6 }}>
-                                  {[p.telepon, p.email].filter(Boolean).join(" · ") || "—"}
-                                </p>
-                              </div>
-                              <span className="px-2 py-0.5 rounded-full text-xs font-mono" style={{ backgroundColor: p.isMember ? 'rgba(39,180,70,0.1)' : '#f3f4f6', color: p.isMember ? '#27b446' : '#1a0408' }}>
-                                {p.isMember ? "Member" : p.kode}
-                              </span>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {showPelangganResults && pelangganQuery && !pelangganSearching && pelangganResults.length === 0 && (
-                      <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-20 p-4 text-center">
-                        <p className="text-sm" style={{ color: '#1a0408', opacity: 0.6 }}>
-                          Pelanggan tidak ditemukan. Buat pelanggan di menu <strong>Pelanggan</strong>.
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Product Search */}
-            <div>
-              <label className="block mb-2" style={{ color: '#000000' }}>
-                Cari Produk
-              </label>
-              <div ref={searchResultsRef} className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-5 h-5" style={{ color: '#1a0408', opacity: 0.4 }} />
-                <input
-                  type="text"
-                  placeholder="Ketik nama produk..."
-                  value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    setShowSearchResults(true);
-                  }}
-                  onFocus={() => setShowSearchResults(true)}
-                  className="w-full pl-10 pr-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{
-                    color: '#1a0408',
-                    '--tw-ring-color': '#27b446'
-                  } as any}
-                />
-
-                {/* Search Results Dropdown */}
-                {showSearchResults && searchResults.length > 0 && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10 max-h-60 overflow-y-auto">
-                    {searchResults.map(product => (
-                      <button
-                        key={product.produkId}
-                        onClick={() => handleAddProduct(product)}
-                        className="w-full px-4 py-3 text-left hover:bg-gray-50 transition-colors border-b border-gray-100 last:border-b-0"
-                      >
-                        <div className="flex justify-between items-center">
-                          <div>
-                            <p style={{ color: '#1a0408' }}>{product.nama}</p>
-                            <p className="text-sm" style={{ color: '#1a0408', opacity: 0.6 }}>
-                              Stok: {product.stok}
-                            </p>
-                          </div>
-                          <p style={{ color: '#27b446' }}>
-                            Rp {product.harga.toLocaleString('id-ID')}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Selected Items */}
-            {selectedItems.length > 0 && (
-              <div>
-                <label className="block mb-2" style={{ color: '#000000' }}>
-                  Produk Dipilih ({selectedItems.length})
-                </label>
-                <div className="border border-gray-200 rounded-lg overflow-hidden">
-                  <div className="divide-y divide-gray-200">
-                    {selectedItems.map((item, index) => (
-                      <div key={itemKey(item.produkId, item.produkSatuanId)} className="py-4 px-4 flex items-center gap-4">
-                        <div className="flex-1 space-y-2">
-                          <p style={{ color: '#1a0408' }}>{item.name}</p>
-                          {item.satuanOptions.length > 1 ? (
-                            <div className="relative inline-block">
-                              <select
-                                value={String(item.produkSatuanId ?? "")}
-                                onChange={(e) => handleChangeSatuan(index, Number(e.target.value))}
-                                className="appearance-none pl-2 pr-7 py-0.5 rounded border border-gray-300 text-xs focus:outline-none focus:ring-2 cursor-pointer"
-                                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
-                              >
-                                {item.satuanOptions.map(o => {
-                                  // Satuan yang sudah dipakai baris lain utk produk ini
-                                  // = duplikat murni → tandai terpakai (tidak bisa dipilih).
-                                  const terpakai = selectedItems.some((other, i) =>
-                                    i !== index && other.produkId === item.produkId && other.produkSatuanId === o.produkSatuanId
-                                  );
-                                  return (
-                                    <option key={o.produkSatuanId} value={o.produkSatuanId} disabled={terpakai}
-                                      style={{ color: terpakai ? '#9ca3af' : '#1a0408' }}>
-                                      {o.satuanNama}{terpakai ? " (terpakai)" : ""}
-                                    </option>
-                                  );
-                                })}
-                              </select>
-                              <ChevronDown className="absolute right-1.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 pointer-events-none" style={{ color: '#1a0408', opacity: 0.5 }} />
-                            </div>
-                          ) : item.satuanNama ? (
-                            <div>
-                              <span className="inline-flex px-2 py-0.5 rounded text-xs" style={{ backgroundColor: '#f3f4f6', color: '#1a0408' }}>
-                                {item.satuanNama}
-                              </span>
-                            </div>
-                          ) : null}
-                          <p className="text-sm" style={{ color: '#1a0408', opacity: 0.6 }}>
-                            Rp {item.price.toLocaleString('id-ID')} × {item.quantity}
-                          </p>
-                        </div>
-
-                        {/* Quantity Controls */}
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleDecreaseQuantity(index)}
-                            className="w-8 h-8 rounded-lg border flex items-center justify-center transition-colors hover:bg-gray-50"
-                            style={{ borderColor: '#e5e7eb', color: '#1a0408' }}
-                            disabled={item.quantity <= 1}
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                          <span className="w-12 text-center" style={{ color: '#1a0408' }}>
-                            {item.quantity}
-                          </span>
-                          <button
-                            onClick={() => handleIncreaseQuantity(index)}
-                            className="w-8 h-8 rounded-lg border flex items-center justify-center transition-colors hover:bg-gray-50"
-                            style={{ borderColor: '#27b446', color: '#27b446' }}
-                          >
-                            <Plus className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        {/* Subtotal */}
-                        <div className="w-32 text-right">
-                          <p style={{ color: '#000000' }}>
-                            Rp {(item.price * item.quantity).toLocaleString('id-ID')}
-                          </p>
-                        </div>
-
-                        {/* Remove Button */}
-                        <button
-                          onClick={() => handleRemoveItem(index)}
-                          className="w-8 h-8 rounded-lg border flex items-center justify-center transition-colors hover:bg-red-50"
-                          style={{ borderColor: '#e40b18', color: '#e40b18' }}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Voucher Code */}
-            <div>
-              <label className="block mb-2" style={{ color: '#000000' }}>
-                Kode Voucher (Opsional)
-              </label>
-              <input
-                type="text"
-                placeholder="Masukkan kode voucher promo"
-                value={voucherCode}
-                onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
-                className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{
-                  color: '#1a0408',
-                  '--tw-ring-color': '#27b446'
-                } as any}
-              />
-              {voucherCode && validatingVoucher && (
-                <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-                  Memvalidasi kode voucher...
-                </p>
-              )}
-              {voucherCode && !validatingVoucher && voucherInfo?.valid && (
-                <p className="text-sm mt-1" style={{ color: '#27b446' }}>
-                  ✓ {voucherInfo.message}
-                  {voucherInfo.tipe === "Diskon %" && ` (${voucherInfo.nilaiDiskon}%${voucherInfo.maksimalDiskon != null ? `, maks Rp ${voucherInfo.maksimalDiskon.toLocaleString('id-ID')}` : ''})`}
-                </p>
-              )}
-              {voucherCode && !validatingVoucher && voucherInfo && !voucherInfo.valid && (
-                <p className="text-sm mt-1" style={{ color: '#e40b18' }}>
-                  ✗ {voucherInfo.message}
-                </p>
-              )}
-            </div>
-
-            {/* Payment Method */}
-            <div>
-              <label className="block mb-2" style={{ color: '#000000' }}>
-                Metode Pembayaran
-              </label>
-              <div ref={paymentDropdownRef} className="relative">
-                <button
-                  onClick={() => setShowPaymentDropdown(!showPaymentDropdown)}
-                  className="w-full px-4 py-3 rounded-lg border border-gray-300 flex items-center justify-between focus:outline-none focus:ring-2"
-                  style={{
-                    color: '#1a0408',
-                    '--tw-ring-color': '#27b446'
-                  } as any}
-                >
-                  {paymentMethod}
-                  <ChevronDown className="w-5 h-5" style={{ color: '#1a0408', opacity: 0.6 }} />
-                </button>
-
-                {showPaymentDropdown && (
-                  <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg z-10">
-                    {paymentMethods.map(method => (
-                      <button
-                        key={method}
-                        onClick={() => {
-                          setPaymentMethod(method);
-                          setShowPaymentDropdown(false);
-                          if (method !== "Kredit") setKreditPeriod("");
-                        }}
-                        className={`w-full px-4 py-3 text-left hover:bg-gray-50 transition-colors ${
-                          method === paymentMethod ? 'bg-gray-50' : ''
-                        }`}
-                        style={{ color: '#1a0408' }}
-                      >
-                        {method}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Kredit Period Selector */}
-            {paymentMethod === "Kredit" && (
-              <div>
-                <label className="block mb-2" style={{ color: '#000000' }}>
-                  Periode Kredit
-                </label>
-                <div className="flex flex-col gap-2">
-                  {kreditPeriods.map((period) => (
-                    <button
-                      key={period}
-                      type="button"
-                      onClick={() => setKreditPeriod(period)}
-                      className="w-full px-4 py-3 rounded-lg border-2 text-left transition-all"
-                      style={{
-                        borderColor: kreditPeriod === period ? '#27b446' : '#e2e8f0',
-                        backgroundColor: kreditPeriod === period ? 'rgba(39,180,70,0.07)' : 'white',
-                        color: '#000000',
-                      }}
-                    >
-                      {period}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Total Summary */}
-            {selectedItems.length > 0 && (
-              <div className="p-4 rounded-lg border-2" style={{ borderColor: '#27b446', backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
-                <div className="space-y-2">
-                  <div className="flex justify-between items-center">
-                    <span style={{ color: '#1a0408' }}>Subtotal</span>
-                    <span style={{ color: '#1a0408' }}>
-                      Rp {subtotal.toLocaleString('id-ID')}
-                    </span>
-                  </div>
-
-                  {discountAmount > 0 && (
-                    <div className="flex justify-between items-center">
-                      <span style={{ color: '#1a0408' }}>
-                        {voucherInfo?.tipe === "Diskon %" ? `Diskon (${voucherInfo.nilaiDiskon}%)` : `Diskon (${voucherCode})`}
-                      </span>
-                      <span style={{ color: '#e40b18' }}>
-                        - Rp {discountAmount.toLocaleString('id-ID')}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="pt-2 border-t border-gray-200 flex justify-between items-center">
-                    <span style={{ color: '#000000' }}>Total</span>
-                    <span className="text-xl" style={{ color: '#27b446' }}>
-                      Rp {total.toLocaleString('id-ID')}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
-          <button
-            onClick={onClose}
-            className="flex-1 py-3 rounded-lg border transition-colors hover:bg-red-50"
-            style={{
-              borderColor: '#e40b18',
-              color: '#e40b18'
-            }}
-          >
-            Batal
-          </button>
-          <button
-            onClick={() => void handleSubmit()}
-            className="flex-1 py-3 rounded-lg text-white transition-opacity hover:opacity-90 disabled:opacity-60"
-            style={{ backgroundColor: '#27b446' }}
-            disabled={selectedItems.length === 0 || submitting}
-          >
-            {submitting ? "Menyimpan..." : "Buat Pesanan"}
-          </button>
-        </div>
-
-      {/* Receipt popup — rendered above CreateOrderModal */}
-      <ReceiptModal
-        isOpen={showReceipt}
-        onClose={() => { setShowReceipt(false); onClose(); onCreated?.(); }}
-        items={selectedItems.map(i => ({ name: i.name, price: i.price, quantity: i.quantity }))}
-        subtotal={subtotal}
-        discountAmount={discountAmount}
-        discountLabel={discountLabel}
-        total={total}
-        paymentMethod={paymentMethod === "Kredit" && kreditPeriod ? `Kredit — ${kreditPeriod}` : paymentMethod}
-        kreditPeriod={kreditPeriod || undefined}
-      />
     </Modal>
   );
 }

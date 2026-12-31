@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { getDashboard, parseDashboardParams } from "@/lib/dashboard-service";
 
 /** GET /dashboard?range=7|30|year — ringkasan aktivitas toko (data real). */

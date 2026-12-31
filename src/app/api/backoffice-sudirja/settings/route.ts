@@ -1,10 +1,12 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin } from "@/lib/api-helpers";
+import { fail, ok, bacaSesi } from "@/lib/api-helpers";
 import { getSettings, regenerateApiKey, setOnline } from "@/lib/settings-service";
 
 /** GET /settings — baca status online + hint API key (tanpa key penuh). */
-export async function GET(_request: NextRequest) {
-  const admin = await requireAdmin();
+export async function GET() {
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi.error;
+  const admin = sesi.admin;
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   if (!admin.isSuperadmin) return fail(403, "UNAUTHORIZED", "Hanya superadmin yang dapat mengakses settings API key.");
   try {
@@ -21,7 +23,9 @@ export async function GET(_request: NextRequest) {
  * Body: { regenerate?: true } → buat API key baru (key ditampilkan sekali).
  */
 export async function PATCH(request: NextRequest) {
-  const admin = await requireAdmin();
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi.error;
+  const admin = sesi.admin;
   if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   if (!admin.isSuperadmin) return fail(403, "UNAUTHORIZED", "Hanya superadmin yang dapat mengubah settings API key.");
   let body: unknown;

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { deleteOngkir, getOngkirByKode, kecamatanExists, updateOngkir, validateUpdate } from "@/lib/ongkir-service";
 
 type Ctx = { params: Promise<{ kode: string }> };

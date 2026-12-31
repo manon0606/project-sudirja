@@ -23,7 +23,7 @@ export type PesananStatusPengiriman = "Menunggu Kurir" | "Diantar" | "Selesai";
 export type PengirimanStatus = "Siap Dikirim" | "Dalam Perjalanan" | "Terkirim";
 
 /** Nilai kolom `pengiriman.status_pembayaran`. */
-export type PengirimanStatusPembayaran = "Lunas" | "Tagih di Tempat";
+export type PengirimanStatusPembayaran = "Lunas" | "Tagih di Tempat" | "Belum Lunas";
 
 /** Aksi yang dijalankan dari layar Pengiriman. */
 export type PengirimanAksi = "kirim" | "selesai" | "alih-kurir";

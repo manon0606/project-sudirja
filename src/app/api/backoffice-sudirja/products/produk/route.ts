@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, isPosRequest, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
+import { ok, fail, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
 import {
   listProduk,
   getProdukSatuanByProdukIds,
@@ -16,8 +16,6 @@ import { toWebpDataUrl } from "@/lib/image";
 import type { RowDataPacket } from "mysql2/promise";
 
 export async function GET(request: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin && !(await isPosRequest())) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
   const tolak = await tolakTanpaIzinAtauPosKey(request, ["produk","pembelian","konsinyasi"]);
   if (tolak) return tolak;
   try {
@@ -35,8 +33,6 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const tolak = await tolakTanpaIzin(["produk","pembelian","konsinyasi"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   let body: unknown;
   try {
     body = await request.json();

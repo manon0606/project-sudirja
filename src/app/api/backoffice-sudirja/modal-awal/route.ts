@@ -1,12 +1,10 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin, adminDenganIzin } from "@/lib/api-helpers";
 import { createModalAwal, listModalAwal, validateModalAwal } from "@/lib/modal-awal-service";
 
 export async function GET() {
   const tolak = await tolakTanpaIzin(["modal-awal"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   try {
     return ok(await listModalAwal());
   } catch (e) {
@@ -16,10 +14,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
-  const tolak = await tolakTanpaIzin(["modal-awal"]);
-  if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const akses = await adminDenganIzin(["modal-awal"]);
+  if ("error" in akses) return akses.error;
+  const { admin } = akses;
   let body: unknown;
   try {
     body = await request.json();

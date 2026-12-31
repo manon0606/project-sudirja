@@ -1,5 +1,5 @@
 import { test, before } from "node:test";
-import { api, login, registerAdmin, expectOk, expectFail, assert, uid } from "./harness.mjs";
+import { api, login, registerAdmin, expectOk, expectFail, assert, uid, getSessionCookie, getBaseUrl } from "./harness.mjs";
 
 /**
  * Integration test: ACL per fitur di lapisan API.
@@ -92,4 +92,26 @@ test("TC-ACL-08 superadmin membuat & mengelola role berizin (201 + permissions t
   const role = await api("POST", "/roles", { name: namaRole, label: "Role Uji ACL", permissions: ["pesanan", "stok"] });
   const data = expectOk(role, 201, "buat role berizin");
   assert.deepEqual([...data.permissions].sort(), ["pesanan", "stok"]);
+});
+
+test("sesi admin tanpa izin tetap 403 meski token perangkat sah", async () => {
+  await login(ADMIN_USER, ADMIN_PASS);
+  const initial = expectOk(await api("GET", "/settings")).isOnline;
+  const deviceId = uid("aclpos");
+  const { token } = expectOk(await api("POST", "/pos/device/register", { deviceId, nama: "Uji ACL" }), 201);
+  try {
+    expectOk(await api("PATCH", "/settings", { isOnline: true }));
+    await masukSebagai(["stok"]);
+    const path = getBaseUrl() + "/api/backoffice-sudirja/pesanan";
+    const headers = { "X-API-Key": token };
+    assert.equal((await fetch(path, { headers })).status, 200);
+    const admin = { ...headers, cookie: getSessionCookie() };
+    assert.equal((await fetch(path, { headers: admin })).status, 403);
+    assert.equal((await fetch(path, { headers: admin, method: "POST", body: "{}" })).status, 403);
+    assert.equal((await fetch(path, { headers })).status, 200);
+  } finally {
+    await login(ADMIN_USER, ADMIN_PASS);
+    await api("POST", "/pos/device/revoke", { deviceId });
+    expectOk(await api("PATCH", "/settings", { isOnline: initial }));
+  }
 });

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, isPosRequest, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
+import { ok, fail, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
 import { getStokBySku, updateStokBySku, StokValidationError } from "@/lib/stok-service";
 import type { StokErrorCode } from "@/lib/stok-types";
 
@@ -11,8 +11,6 @@ const STOK_ERRORS: Record<string, StokErrorCode> = {
 type Ctx = { params: Promise<{ sku: string }> };
 
 export async function GET(_request: NextRequest, ctx: Ctx) {
-  const admin = await requireAdmin();
-  if (!admin && !(await isPosRequest())) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
   const tolakStok = await tolakTanpaIzinAtauPosKey(_request, ["stok","pembelian"]);
   if (tolakStok) return tolakStok;
   const { sku } = await ctx.params;
@@ -30,8 +28,6 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
 export async function PATCH(request: NextRequest, ctx: Ctx) {
   const tolak = await tolakTanpaIzin(["stok","pembelian"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { sku } = await ctx.params;
 
   let body: unknown;

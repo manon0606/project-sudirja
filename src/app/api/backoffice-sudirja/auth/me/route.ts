@@ -1,14 +1,15 @@
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
-import { resolveAdminAccess, toProfile } from "@/lib/auth";
+import { ok, fail, bacaSesi } from "@/lib/api-helpers";
+import { toProfile } from "@/lib/auth";
 
 export async function GET() {
   try {
-    const current = await requireAdmin();
+    const sesi = await bacaSesi();
+    if ("error" in sesi) return sesi.error;
+    const current = sesi.admin;
     if (!current) {
       return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
     }
-    const access = await resolveAdminAccess(current.admin);
-    return ok({ admin: toProfile(current.admin, access) });
+    return ok({ admin: toProfile(current.admin, current) });
   } catch (error) {
     console.error("[auth/me] unexpected error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");

@@ -47,6 +47,8 @@ export async function POST(request: NextRequest) {
       return fail(403, "ACCOUNT_DISABLED", "Akun ini dinonaktifkan. Hubungi superadmin.");
     }
 
+    const access = await resolveAdminAccess(admin);
+    if (!access) return fail(403, "ACCOUNT_DISABLED", "Profil atau role tidak aktif. Hubungi superadmin.");
     const { token, expiresAt } = await createSession({
       adminId: admin.id,
       userAgent: request.headers.get("user-agent"),
@@ -54,8 +56,6 @@ export async function POST(request: NextRequest) {
     });
     await setSessionCookie(token, expiresAt);
 
-    // Akses (role + permissions) dari user profil terkait.
-    const access = await resolveAdminAccess(admin);
     return ok({
       admin: toProfile(admin, access),
     });

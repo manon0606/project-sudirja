@@ -1,12 +1,14 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePemuatan } from "./usePemuatan";
+import { useCallback, useMemo, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
 import { ApiClientError } from "@/lib/api-client";
 import {
   bulkCreateOngkir, createOngkir, deleteOngkir, downloadOngkirCsv, listOngkir, updateOngkir,
 } from "@/lib/ongkir-api";
-import { parseCsv, statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
+import { parseCsv } from "@/lib/csv";
+import { statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
 import BulkUploadModal, { type BulkUploadOutcome } from "./BulkUploadModal";
 import type { CreateOngkirInput, OngkirDTO } from "@/lib/ongkir-types";
 import {
@@ -76,7 +78,7 @@ function OngkirForm({ title, subtitle, value, onChange, onSubmit, onClose, busy,
                     onChange={(e) => set("kode", e.target.value)}
                     placeholder="Contoh: PM019"
                     className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                    style={{ color: '#1a0408', textTransform: 'uppercase', '--tw-ring-color': '#27b446' } as any}
+                    style={{ color: '#1a0408', textTransform: 'uppercase', '--tw-ring-color': '#27b446' }}
                   />
                   <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>ID harus unik dan belum pernah digunakan</p>
                 </>
@@ -89,7 +91,7 @@ function OngkirForm({ title, subtitle, value, onChange, onSubmit, onClose, busy,
                 onChange={(e) => set("kecamatan", e.target.value)}
                 placeholder="Contoh: Arcamanik"
                 className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               />
             </div>
             <div>
@@ -99,7 +101,7 @@ function OngkirForm({ title, subtitle, value, onChange, onSubmit, onClose, busy,
                 onChange={(e) => set("ongkir", Number(e.target.value))}
                 placeholder="Contoh: 20000"
                 className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               />
             </div>
             <div>
@@ -253,7 +255,7 @@ export default function Pemetaan() {
   const [busy, setBusy] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const result = await listOngkir({
@@ -261,19 +263,19 @@ export default function Pemetaan() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection ?? undefined,
       });
+      if (signal.aborted) return;
       setItems(result.items);
+      setSelected(new Set());
       setTotal(result.pagination.total);
       setTotalPages(result.pagination.totalPages);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat data pemetaan & ongkir.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [page, itemsPerPage, search, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setSelected(new Set()); }, [items]);
+  }, [page, itemsPerPage, search, sortField, sortDirection]));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -498,7 +500,7 @@ export default function Pemetaan() {
                   value={search}
                   onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                   className="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
               </div>
             </div>
@@ -701,7 +703,7 @@ export default function Pemetaan() {
                       <div className="relative">
                         <select value={itemsPerPage} onChange={(e) => { setItemsPerPage(Number(e.target.value)); setPage(1); }}
                           className="appearance-none pl-3 pr-8 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 cursor-pointer"
-                          style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}>
+                          style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}>
                           <option value={10}>10</option>
                           <option value={25}>25</option>
                           <option value={50}>50</option>

@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { deletePromo, getPromo, updatePromo, validate } from "@/lib/promo-service";
 
 /** Ambil id numerik dari params; non-angka/≤0 → 422 "ID promo tidak valid." */

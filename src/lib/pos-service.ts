@@ -31,7 +31,7 @@ interface PosUserRow extends RowDataPacket {
 const POS_USER_SELECT = `SELECT u.id AS user_id, u.username, u.full_name, u.is_active, u.role,
         COALESCE(r.label, u.role) AS role_label
    FROM users u
-   LEFT JOIN roles r ON r.name = u.role`;
+   JOIN roles r ON r.name = u.role`;
 
 /**
  * Verifikasi kredensial POS: password bcrypt + role user harus termasuk
@@ -60,7 +60,7 @@ export async function authenticatePos(
 
   // Role dari user profil terkait (users.admin_id → admins.id) — sumber ACL yang
   // sama dengan resolveAdminAccess() di backoffice.
-  const { rows } = await query<PosUserRow[]>(`${POS_USER_SELECT} WHERE u.admin_id = ? LIMIT 1`, [
+  const { rows } = await query<PosUserRow[]>(`${POS_USER_SELECT} WHERE u.admin_id = ? AND u.is_active = 1 LIMIT 1`, [
     admin.id,
   ]);
   const row = rows[0];

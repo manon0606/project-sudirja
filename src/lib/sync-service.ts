@@ -6,6 +6,7 @@ import {
   SYNC_ENTITIES,
   SYNC_SCHEMA_VERSION,
   type SyncEntity,
+  type IndeksSinkron,
   type SyncMetaDTO,
   type SyncProdukDTO,
   type SyncProdukSatuanDTO,
@@ -31,6 +32,29 @@ import { bukaShift, tutupShift, catatKas } from "@/lib/shift-service";
 /** Batas baris per entitas per pull — cegah satu respons membengkak tanpa batas. */
 const DEFAULT_LIMIT = 2000;
 const MAX_LIMIT = 5000;
+
+/** Semua tabel dibatasi rentang ID yang sama. Jangan pakai cursor waktu
+ * delta untuk menentukan penghapusan karena baris lama tidak ikut delta. */
+export async function indeksSinkron(setelah: number, limit = DEFAULT_LIMIT): Promise<IndeksSinkron> {
+  const batas = Math.min(MAX_LIMIT, Math.max(1, Math.trunc(limit)));
+  const baca = async (sql: string) =>
+    (await query<RowDataPacket[]>(sql, [setelah, batas + 1])).rows;
+  const [produk, satuan, promo, stok] = await Promise.all([
+    baca("SELECT id FROM produk WHERE id > ? ORDER BY id LIMIT ?"),
+    baca("SELECT id FROM produk_satuan WHERE id > ? ORDER BY id LIMIT ?"),
+    baca("SELECT id FROM promo WHERE id > ? ORDER BY id LIMIT ?"),
+    baca("SELECT id, produk_satuan_id, qty FROM stok WHERE id > ? ORDER BY id LIMIT ?"),
+  ]);
+  const penuh = [produk, satuan, promo, stok].filter((rows) => rows.length > batas);
+  const lanjut = penuh.length ? Math.min(...penuh.map((rows) => Number(rows[batas - 1].id))) : null;
+  const dalamHalaman = (r: RowDataPacket) => lanjut === null || r.id <= lanjut;
+  const ids = (rows: RowDataPacket[]) => rows.filter(dalamHalaman).map((r) => Number(r.id));
+  return {
+    versi: 1, setelah, lanjut,
+    produk: ids(produk), produkSatuan: ids(satuan), promo: ids(promo),
+    stok: stok.filter(dalamHalaman).map((r) => [Number(r.id), Number(r.produk_satuan_id), Number(r.qty)]),
+  };
+}
 
 function iso(v: Date | string): string {
   return v instanceof Date ? v.toISOString() : new Date(v).toISOString();
@@ -68,60 +92,84 @@ interface PromoRow extends RowDataPacket {
   batas_kuota: number; jumlah_digunakan: number; is_active: number; updated_at: Date | string;
 }
 
-/**
- * Delta pull: baris dengan `updated_at >= since` (inklusif, supaya update dalam
- * detik yang sama tidak lolos). `since` kosong = tarik seluruh data (bootstrap).
- *
- * `next` = waktu server saat query MULAI. Simpan sebagai `since` berikutnya —
- * perubahan sesudahnya pasti ikut pull berikutnya.
- */
-export async function pullDelta(since: string | null, limit = DEFAULT_LIMIT): Promise<SyncPullResponse> {
-  const batas = Math.min(Math.max(Math.trunc(limit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
-  const next = new Date().toISOString();
-  const sejak = since ? new Date(since) : null;
-  if (since && Number.isNaN(sejak!.getTime())) {
-    throw new Error("Parameter `since` bukan waktu ISO-8601 yang valid.");
+type Posisi = { waktu: string; id: number };
+interface CursorPull {
+  since: string | null;
+  next: string;
+  posisi: Partial<Record<SyncEntity, Posisi>>;
+}
+
+function bacaCursor(raw: string): CursorPull {
+  try {
+    if (raw.length > 2048 || !/^[a-zA-Z0-9_-]+$/.test(raw)) throw new Error();
+    const data: CursorPull = JSON.parse(Buffer.from(raw, "base64url").toString());
+    if (typeof data.next !== "string" || new Date(data.next).toISOString() !== data.next ||
+        (data.since !== null && (typeof data.since !== "string" || !Number.isFinite(Date.parse(data.since)))) ||
+        !Object.keys(data.posisi).length) throw new Error();
+    for (const [key, value] of Object.entries(data.posisi)) {
+      if (!SYNC_ENTITIES.some((k) => k === key) || !Number.isSafeInteger(value.id) || value.id < 1 ||
+          typeof value.waktu !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/.test(value.waktu) ||
+          !Number.isFinite(Date.parse(value.waktu.replace(" ", "T") + "Z"))) throw new Error();
+    }
+    return data;
+  } catch {
+    throw new Error("Parameter `cursor` tidak valid.");
   }
-  const where = sejak ? "WHERE updated_at >= ?" : "";
-  const params: unknown[] = sejak ? [sejak, batas] : [batas];
+}
+
+/** Setiap entitas punya batas sendiri. Pertahankan presisi MySQL hingga mikrodetik. */
+export async function pullDelta(since: string | null, limit = DEFAULT_LIMIT, cursor?: string): Promise<SyncPullResponse> {
+  const batas = Math.min(Math.max(Math.trunc(limit) || DEFAULT_LIMIT, 1), MAX_LIMIT);
+  const lanjut = cursor ? bacaCursor(cursor) : null;
+  if (lanjut && since && since !== lanjut.since) throw new Error("Parameter `since` berbeda dari cursor.");
+  if (lanjut) since = lanjut.since;
+  const sejak = since ? new Date(since) : null;
+  if (sejak && !Number.isFinite(sejak.getTime())) throw new Error("Parameter `since` bukan waktu ISO-8601 yang valid.");
+
+  // Gunakan jam DB dan ulangi detik awal pada siklus berikutnya (TIMESTAMP tanpa pecahan).
+  const next = lanjut?.next ?? iso((await query<RowDataPacket[]>("SELECT UTC_TIMESTAMP() AS mulai")).rows[0].mulai);
+  const posisi: CursorPull["posisi"] = {};
+  async function halaman<T extends RowDataPacket>(entity: SyncEntity, tabel: string, kolom: string): Promise<T[]> {
+    const awal = lanjut?.posisi[entity];
+    if (lanjut && !awal) return [];
+    const filter = awal ? "(updated_at > ? OR (updated_at = ? AND id > ?))"
+      : sejak ? "updated_at >= ?" : "1=1";
+    const params = awal ? [awal.waktu, awal.waktu, awal.id] : sejak ? [sejak] : [];
+    const { rows } = await query<(T & { waktu: string })[]>(
+      `SELECT ${kolom}, updated_at, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s.%f') AS waktu
+       FROM ${tabel} WHERE ${filter} AND updated_at < DATE_ADD(?, INTERVAL 1 SECOND)
+       ORDER BY updated_at ASC, id ASC LIMIT ?`,
+      [...params, new Date(next), batas + 1],
+    );
+    if (rows.length > batas) {
+      rows.pop();
+      const akhir = rows[rows.length - 1];
+      posisi[entity] = { waktu: akhir.waktu, id: akhir.id };
+    }
+    return rows;
+  }
 
   const [p, ps, s, pr] = await Promise.all([
-    query<ProdukRow[]>(
-      `SELECT id, sku, nama, deskripsi, gambar_url, kategori_id, merk_id, status, updated_at
-       FROM produk ${where} ORDER BY updated_at ASC LIMIT ?`,
-      params,
-    ),
-    query<ProdukSatuanRow[]>(
-      `SELECT id, produk_id, satuan_id, kode_item, harga, updated_at
-       FROM produk_satuan ${where} ORDER BY updated_at ASC LIMIT ?`,
-      params,
-    ),
-    query<StokRow[]>(
-      `SELECT id, produk_satuan_id, qty, buffer_stok, batas_bawah, updated_at
-       FROM stok ${where} ORDER BY updated_at ASC LIMIT ?`,
-      params,
-    ),
-    query<PromoRow[]>(
-      `SELECT id, kode, nama, tipe, deskripsi, nilai_diskon, minimal_belanja, maksimal_diskon,
-              tanggal_mulai, tanggal_berakhir, batas_kuota, jumlah_digunakan, is_active, updated_at
-       FROM promo ${where} ORDER BY updated_at ASC LIMIT ?`,
-      params,
-    ),
+    halaman<ProdukRow>("produk", "produk", "id, sku, nama, deskripsi, gambar_url, kategori_id, merk_id, status"),
+    halaman<ProdukSatuanRow>("produkSatuan", "produk_satuan", "id, produk_id, satuan_id, kode_item, harga"),
+    halaman<StokRow>("stok", "stok", "id, produk_satuan_id, qty, buffer_stok, batas_bawah"),
+    halaman<PromoRow>("promo", "promo", `id, kode, nama, tipe, deskripsi, nilai_diskon, minimal_belanja,
+      maksimal_diskon, tanggal_mulai, tanggal_berakhir, batas_kuota, jumlah_digunakan, is_active`),
   ]);
 
-  const produk: SyncProdukDTO[] = p.rows.map((r) => ({
+  const produk: SyncProdukDTO[] = p.map((r) => ({
     id: r.id, sku: r.sku, nama: r.nama, deskripsi: r.deskripsi, gambarUrl: r.gambar_url,
     kategoriId: r.kategori_id, merkId: r.merk_id, status: r.status, updatedAt: iso(r.updated_at),
   }));
-  const produkSatuan: SyncProdukSatuanDTO[] = ps.rows.map((r) => ({
+  const produkSatuan: SyncProdukSatuanDTO[] = ps.map((r) => ({
     id: r.id, produkId: r.produk_id, satuanId: r.satuan_id, kodeItem: r.kode_item,
     harga: r.harga, updatedAt: iso(r.updated_at),
   }));
-  const stok: SyncStokDTO[] = s.rows.map((r) => ({
+  const stok: SyncStokDTO[] = s.map((r) => ({
     id: r.id, produkSatuanId: r.produk_satuan_id, qty: r.qty, bufferStok: r.buffer_stok,
     batasBawah: r.batas_bawah, updatedAt: iso(r.updated_at),
   }));
-  const promo: SyncPromoDTO[] = pr.rows.map((r) => ({
+  const promo: SyncPromoDTO[] = pr.map((r) => ({
     id: r.id, kode: r.kode, nama: r.nama, tipe: r.tipe, deskripsi: r.deskripsi,
     nilaiDiskon: r.nilai_diskon, minimalBelanja: r.minimal_belanja, maksimalDiskon: r.maksimal_diskon,
     tanggalMulai: iso(r.tanggal_mulai), tanggalBerakhir: iso(r.tanggal_berakhir),
@@ -135,9 +183,11 @@ export async function pullDelta(since: string | null, limit = DEFAULT_LIMIT): Pr
     stok: stok.length,
     promo: promo.length,
   };
-  const truncated = (Object.keys(counts) as SyncEntity[]).filter((k) => counts[k] >= batas);
+  const truncated = SYNC_ENTITIES.filter((k) => posisi[k]);
+  const nextCursor = truncated.length
+    ? Buffer.from(JSON.stringify({ since, next, posisi })).toString("base64url") : null;
 
-  return { next, since, counts, truncated, produk, produkSatuan, stok, promo };
+  return { next, nextCursor, since, counts, truncated, produk, produkSatuan, stok, promo };
 }
 
 function gagal(key: string, e: unknown): SyncPushItemResult {
@@ -157,13 +207,35 @@ function gagal(key: string, e: unknown): SyncPushItemResult {
  * dan tiap idempotensi key (`noPesanan` / `noRetur` / `clientRef`) yang sudah
  * tercatat dilaporkan `duplicate: true` tanpa menulis ulang.
  */
-export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse> {
+function waktuOffline(nilai: unknown): Date | null {
+  if (nilai == null) return null;
+  if (typeof nilai !== "string" || !/^\d{4}-\d{2}-\d{2}T.*(Z|[+-]\d{2}:\d{2})$/.test(nilai)
+    || !Number.isFinite(Date.parse(nilai))) throw new Error("Waktu transaksi tidak valid.");
+  return new Date(nilai);
+}
+
+function kodeShift(nilai: unknown): string | null {
+  if (nilai == null) return null;
+  if (typeof nilai !== "string" || !nilai.trim() || nilai.trim().length > 64) throw new Error("Kode shift tidak valid.");
+  return nilai.trim();
+}
+
+export async function pushBatch(input: SyncPushInput, sumber: "langsung" | "sinkron"): Promise<SyncPushResponse> {
   const serverTime = new Date().toISOString();
   const hasilPesanan: SyncPushItemResult[] = [];
   const hasilRetur: SyncPushItemResult[] = [];
   const hasilKredit: SyncPushItemResult[] = [];
   const hasilShift: SyncPushItemResult[] = [];
   const hasilApproval: SyncPushItemResult[] = [];
+
+  // Satu antrean perangkat bisa memuat transaksi beserta angsuran dan retur.
+  // Jangan kaitkan anak ke transaksi perangkat lain bila nomor induk bentrok.
+  const nomorServer = new Map<string, string | null>();
+  function nomorInduk(key: string) {
+    const no = nomorServer.get(key);
+    if (no === null) throw new Error("Pesanan induk gagal atau nomor ambigu. Sinkronkan ulang.");
+    return no ?? key;
+  }
 
   for (const p of (input.pesanan ?? []) as SyncPushPesanan[]) {
     // `key` SELALU nomor pesanan dari perangkat — dipakai POS untuk mencocokkan
@@ -183,8 +255,10 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
       const hasil = await createPesananTx(p, {
         nama: (p.kasirNama ?? "").trim(),
         username: (p.kasirUsername ?? "").trim(),
-      });
+      }, sumber, kodeShift(p.kodeShift));
       if (!hasil) throw new Error("Transaksi gagal dicatat.");
+      const nomor = hasil.pesanan.noPesanan;
+      nomorServer.set(key, nomorServer.has(key) && nomorServer.get(key) !== nomor ? null : nomor);
       hasilPesanan.push({
         key,
         status: "ok",
@@ -194,7 +268,27 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
         noPesanan: hasil.pesanan.noPesanan,
       });
     } catch (e) {
+      nomorServer.set(key, null);
       hasilPesanan.push(gagal(key, e));
+    }
+  }
+
+  // Catat uang yang sudah diterima di perangkat sebelum menghitung refund.
+  for (const k of (input.kreditPembayaran ?? []) as SyncPushKreditPembayaran[]) {
+    const key = (k.clientRef ?? "").trim();
+    const induk = (k.noPesanan ?? "").trim();
+    if (!key || !induk) {
+      hasilKredit.push({ key, status: "failed", duplicate: false, id: null, message: "noPesanan & clientRef wajib diisi." });
+      continue;
+    }
+    try {
+      const dicatatOleh =
+        String((k as { dicatatOleh?: unknown }).dicatatOleh ?? "").trim() || "pos";
+      const hasil = await addKreditPembayaranTx(nomorInduk(induk), k, dicatatOleh, kodeShift(k.kodeShift), waktuOffline(k.terjadiAt));
+      if (!hasil) throw new Error(`Pesanan ${induk} tidak ditemukan atau bukan kredit.`);
+      hasilKredit.push({ key, status: "ok", duplicate: hasil.duplicate, id: hasil.kredit.id, message: null });
+    } catch (e) {
+      hasilKredit.push(gagal(key, e));
     }
   }
 
@@ -206,7 +300,7 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
       continue;
     }
     try {
-      const hasil = await createReturTx(induk, r);
+      const hasil = await createReturTx(nomorInduk(induk), r, undefined, kodeShift(r.kodeShift), waktuOffline(r.terjadiAt));
       if (!hasil) throw new Error(`Pesanan ${induk} tidak ditemukan.`);
       hasilRetur.push({
         key,
@@ -217,31 +311,6 @@ export async function pushBatch(input: SyncPushInput): Promise<SyncPushResponse>
       });
     } catch (e) {
       hasilRetur.push(gagal(key, e));
-    }
-  }
-
-  for (const k of (input.kreditPembayaran ?? []) as SyncPushKreditPembayaran[]) {
-    const key = (k.clientRef ?? "").trim();
-    const induk = (k.noPesanan ?? "").trim();
-    if (!key || !induk) {
-      hasilKredit.push({ key, status: "failed", duplicate: false, id: null, message: "noPesanan & clientRef wajib diisi." });
-      continue;
-    }
-    try {
-      const dicatatOleh =
-        String((k as { dicatatOleh?: unknown }).dicatatOleh ?? "").trim() || "pos";
-      // addKreditPembayaranTx sudah idempoten pada client_ref (tidak ada tulis
-      // ganda) — pengecekan di bawah hanya untuk melaporkan `duplicate` dengan jujur.
-      const { rows: dupRows } = await query<RowDataPacket[]>(
-        `SELECT id FROM kredit_pembayaran WHERE client_ref = ? LIMIT 1`,
-        [key],
-      );
-      const sudahAda = (dupRows as RowDataPacket[]).length > 0;
-      const hasil = await addKreditPembayaranTx(induk, k, dicatatOleh);
-      if (!hasil) throw new Error(`Pesanan ${induk} tidak ditemukan atau bukan kredit.`);
-      hasilKredit.push({ key, status: "ok", duplicate: sudahAda, id: idDari(hasil), message: null });
-    } catch (e) {
-      hasilKredit.push(gagal(key, e));
     }
   }
 

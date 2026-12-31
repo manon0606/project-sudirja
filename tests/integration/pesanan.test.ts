@@ -462,7 +462,7 @@ test("TC-PESANAN-15 produk dgn stok 0 tidak boleh dipesan (422) & tidak tersimpa
   assert.equal(err.message, `Produk "Produk Stok Nol" stok habis (0) dan tidak dapat ditambahkan ke pesanan.`);
   assert.equal(err.details?.stok, "Stok Produk Stok Nol = 0.");
 
-  // Validasi stok dijalankan SEBELUM insert → stok tidak termutasi sama sekali.
+  // Transaksi gagal di-rollback sehingga stok tidak termutasi.
   // (Total pesanan global sengaja TIDAK dibandingkan — suite paralel menambah pesanan.)
   const stokNol = await api("GET", `/stok/${skuNol}`);
   assert.equal(Number(expectOk(stokNol, 200, "baca stok produk stok nol").totalQty ?? 0), 0,
@@ -672,4 +672,43 @@ test("TC-PESANAN-25 voucher lebih dari 50 karakter ditolak (422, pesan literal)"
   });
   const err = expectFail(r, 422, null, "voucher 51 karakter");
   assert.equal(err.message, "Kode voucher maksimal 50 karakter.");
+});
+
+test("retur diskon memisahkan baris bernama sama dan menolak ID asing", async () => {
+  const order = expectOk(await buatPesanan({
+    items: [itemUji({ qty: 1 }), itemUji({ qty: 1, harga: 30000 })], diskonAmount: 9000,
+  }), 201, "jual diskon");
+  const path = `/pesanan/${order.noPesanan}`;
+  const retur = (harga: number, pesananItemId?: number) => api("POST", path + "/retur", {
+    tipe: "sebagian", alasan: "uji", items: [{ namaProduk: ctx.namaProduk, harga, qty: 1, pesananItemId }],
+  });
+  assert.equal((await retur(15000, 999999999)).status, 422);
+  assert.equal(expectOk(await retur(15000), 201, "satuan pertama").totalRefund, 12000);
+  const detail = expectOk(await api("GET", path + "?retur=1"), 200, "pratinjau");
+  assert.equal(detail.riwayatRetur.qty[detail.items[0].id], 1);
+  assert.equal(expectOk(await retur(30000, detail.items[1].id), 201, "satuan kedua").totalRefund, 24000);
+});
+
+test("dua penjualan berebut stok terakhir dan dua retur bersamaan hanya berhasil sekali", async () => {
+  const qty = await stokSekarang();
+  assert.ok(qty > 0);
+  const jual = () => api("POST", "/pesanan", {
+    metodeBayar: "Tunai", uangDiterima: qty * 15000, items: [itemUji({ qty })],
+  });
+  const hasil = await Promise.all([jual(), jual()]);
+  assert.deepEqual(hasil.map(r => r.status).sort(), [201, 422]);
+  assert.equal(await stokSekarang(), 0);
+  const order = hasil.find(r => r.status === 201)!.json!.data;
+  const retur = () => api("POST", `/pesanan/${order.noPesanan}/retur`, {
+    tipe: "semua", alasan: "uji paralel", items: [itemUji({ qty })],
+  });
+  const ulang = await Promise.all([retur(), retur()]);
+  assert.deepEqual(ulang.map(r => r.status).sort(), [201, 422]);
+  assert.equal(await stokSekarang(), qty);
+  assert.equal((await jualLebih(qty)).status, 422);
+  assert.equal(await stokSekarang(), qty, "semua baris di-rollback");
+
+  function jualLebih(q: number) {
+    return api("POST", "/pesanan", { metodeBayar: "Tunai", items: [itemUji({ qty: q }), itemUji({ qty: 1 })] });
+  }
 });

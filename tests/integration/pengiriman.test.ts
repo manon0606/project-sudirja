@@ -1,3 +1,4 @@
+import type { PengirimanDTO, PengirimanEventDTO } from "../../src/lib/pengiriman-types.ts";
 import { test, before } from "node:test";
 import { api, login, registerAdmin, expectOk, expectFail, resetSession, getBaseUrl, getSessionCookie, assert, uid } from "./harness.mjs";
 
@@ -6,10 +7,10 @@ import { api, login, registerAdmin, expectOk, expectFail, resetSession, getBaseU
  * Memetakan ke kasus TC-PENGIRIMAN-* (positif + negatif, termasuk batas/edge).
  *
  * Kontrak sumber: src/lib/pengiriman-service.ts + route pengiriman.
- *  - 1 pesanan commerce = 1 baris pengiriman, dibuat lazy-idempoten saat GET /pengiriman.
+ *  - 1 pesanan commerce = 1 baris pengiriman, dibuat bersama pesanan.
  *  - Status TIDAK disimpan dobel: berasal dari pesanan.status_pengiriman
  *    (Menunggu Kurir→"Siap Dikirim", Diantar→"Dalam Perjalanan", Selesai→"Terkirim").
- *  - statusPembayaran awal: Tunai → "Tagih di Tempat", selain itu "Lunas";
+ *  - statusPembayaran awal: Tunai → "Tagih di Tempat", kredit positif → "Belum Lunas", lainnya → "Lunas";
  *    aksi "selesai" melunasi "Tagih di Tempat" → "Lunas".
  */
 
@@ -30,14 +31,14 @@ const tidur = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * dan terakhir pakai entitas mana pun yang tersedia (hanya perlu referensi valid).
  */
 async function seedMaster(
-  buat: () => Promise<{ status: number; json: any }>,
+  buat: () => ReturnType<typeof api>,
   listPath: string,
   kunci: string,
   nilai: string,
 ) {
   const cariDiList = async () => {
     const list = await api("GET", listPath);
-    return (list.json?.data?.items ?? []).find((x: any) => x[kunci] === nilai) ?? null;
+    return (list.json?.data?.items ?? []).find((x: Record<string, unknown>) => x[kunci] === nilai) ?? null;
   };
   for (let i = 0; i < 5; i++) {
     const r = await buat();
@@ -80,6 +81,8 @@ before(async () => {
   assert.equal(prod.status, 201, `seed produk: ${JSON.stringify(prod.json?.error ?? prod.json?.data)}`);
   const detail = await api("GET", `/products/produk/${ctx.sku}`);
   ctx.produkSatuanId = detail.json?.data?.satuan?.[0]?.id;
+
+  expectOk(await api("PATCH", `/stok/${ctx.sku}`, { satuan: [{ satuanKode: sat.kode, qty: 1000 }] }), 200, "stok awal");
 
   // Pemetaan ongkir + pelanggan commerce (ongkir & area pengiriman diambil dari sini).
   ctx.kecamatan = `Kec ${uid("kec")}`;
@@ -134,12 +137,12 @@ before(async () => {
   } else {
     // Fallback: pakai user non-kurir mana pun yang sudah ada (mis. profil admin).
     const users = expectOk(await api("GET", "/users?pageSize=50"), 200, "list user");
-    ctx.nonKurirId = (users.items ?? []).find((u: any) => u.role !== "kurir")?.id ?? 0;
+    ctx.nonKurirId = (users.items ?? []).find((u: { role: string }) => u.role !== "kurir")?.id ?? 0;
   }
   assert.ok(ctx.nonKurirId > 0, "tersedia user non-kurir untuk kasus negatif");
 });
 
-/** Buat pesanan commerce baru (memicu baris pengiriman saat GET /pengiriman). */
+/** Buat pesanan commerce baru. */
 async function buatPesananCommerce(over = {}) {
   const r = await api("POST", "/pesanan", {
     items: [{ produkSatuanId: ctx.produkSatuanId, sku: ctx.sku, namaProduk: ctx.namaProduk, qty: 2, harga: 10000 }],
@@ -151,10 +154,10 @@ async function buatPesananCommerce(over = {}) {
   return expectOk(r, 201, "buat pesanan commerce");
 }
 
-/** Cari baris pengiriman milik sebuah pesanan (memicu lazy-backfill lewat GET list). */
+/** Cari baris pengiriman milik sebuah pesanan. */
 async function cariPengiriman(noPesanan: string) {
   const list = expectOk(await api("GET", "/pengiriman"), 200, "list pengiriman");
-  return list.items.find((d: any) => d.noPesanan === noPesanan) ?? null;
+  return list.items.find((d: PengirimanDTO) => d.noPesanan === noPesanan) ?? null;
 }
 
 /** Buat pesanan + ambil baris pengirimannya (harus langsung terbentuk). */
@@ -185,7 +188,7 @@ test("TC-PENGIRIMAN-01 pesanan commerce otomatis punya baris pengiriman (DLV-, o
   assert.equal(dlv.estimasiTiba, null, "estimasi tiba belum diisi");
   assert.ok(!Number.isNaN(Date.parse(dlv.jadwalKirim)), "jadwalKirim berupa ISO valid");
   assert.ok((dlv.items ?? []).length >= 1, "item kiriman disalin dari pesanan");
-  assert.ok((dlv.events ?? []).some((e: any) => e.judul === "Pesanan siap dikirim"), "event awal 'Pesanan siap dikirim'");
+  assert.ok((dlv.events ?? []).some((e: PengirimanEventDTO) => e.judul === "Pesanan siap dikirim"), "event awal 'Pesanan siap dikirim'");
 });
 
 test("TC-PENGIRIMAN-02 alih-kurir berhasil → kurir berubah + event 'Kurir dialihkan'", async () => {
@@ -198,7 +201,7 @@ test("TC-PENGIRIMAN-02 alih-kurir berhasil → kurir berubah + event 'Kurir dial
   const data = expectOk(r, 200, "alih kurir");
   assert.equal(data.kurir?.id, ctx.kurirId, "kurir terpasang");
   assert.ok(data.kurir?.fullName, "nama kurir terisi");
-  const event = (data.events ?? []).find((e: any) => e.judul === "Kurir dialihkan");
+  const event = (data.events ?? []).find((e: PengirimanEventDTO) => e.judul === "Kurir dialihkan");
   assert.ok(event, "event 'Kurir dialihkan' tercatat");
   assert.ok((event?.deskripsi ?? "").includes("Kurir lama sedang cuti hari ini."), "alasan tersimpan pada event");
   assert.equal(data.status, "Siap Dikirim", "alih-kurir tidak mengubah status");
@@ -209,7 +212,7 @@ test("TC-PENGIRIMAN-03 aksi kirim → 'Dalam Perjalanan' + event 'Pengiriman dim
   expectOk(await api("PATCH", `/pengiriman/${dlv.id}`, { aksi: "alih-kurir", kurirId: ctx.kurirId, alasan: "Penugasan awal kurir untuk pengiriman ini." }), 200, "alih kurir");
   const data = expectOk(await api("PATCH", `/pengiriman/${dlv.id}`, { aksi: "kirim" }), 200, "kirim");
   assert.equal(data.status, "Dalam Perjalanan");
-  assert.ok((data.events ?? []).some((e: any) => e.judul === "Pengiriman dimulai"), "event 'Pengiriman dimulai'");
+  assert.ok((data.events ?? []).some((e: PengirimanEventDTO) => e.judul === "Pengiriman dimulai"), "event 'Pengiriman dimulai'");
   assert.equal(data.statusPembayaran, "Tagih di Tempat", "kirim belum melunasi tagihan COD");
 });
 
@@ -219,12 +222,12 @@ test("TC-PENGIRIMAN-04 aksi selesai → 'Terkirim' + statusPembayaran 'Lunas' + 
   const data = expectOk(await api("PATCH", `/pengiriman/${dlv.id}`, { aksi: "selesai" }), 200, "selesai");
   assert.equal(data.status, "Terkirim");
   assert.equal(data.statusPembayaran, "Lunas", "penyelesaian melunasi 'Tagih di Tempat'");
-  assert.ok((data.events ?? []).some((e: any) => e.judul === "Pengiriman terkirim"), "event 'Pengiriman terkirim'");
+  assert.ok((data.events ?? []).some((e: PengirimanEventDTO) => e.judul === "Pengiriman terkirim"), "event 'Pengiriman terkirim'");
 });
 
-test("TC-PENGIRIMAN-05 pesanan non-Tunai langsung berstatus pembayaran 'Lunas'", async () => {
+test("TC-PENGIRIMAN-05 pesanan QRIS langsung berstatus pembayaran 'Lunas'", async () => {
   const dlv = await buatPengiriman({ metodeBayar: "QRIS" });
-  assert.equal(dlv.statusPembayaran, "Lunas", "selain Tunai → Lunas sejak awal");
+  assert.equal(dlv.statusPembayaran, "Lunas", "QRIS → Lunas sejak awal");
   assert.equal(dlv.metodeBayar, "QRIS");
 });
 
@@ -244,12 +247,12 @@ test("TC-PENGIRIMAN-07 list mendukung filter status & search", async () => {
   expectOk(await api("PATCH", `/pengiriman/${dlv.id}`, { aksi: "selesai" }), 200, "selesai");
 
   const terkirim = expectOk(await api("GET", `/pengiriman?status=${encodeURIComponent("Terkirim")}`), 200, "filter status Terkirim");
-  assert.ok(terkirim.items.every((d: any) => d.status === "Terkirim"), "semua baris hasil filter berstatus Terkirim");
-  assert.ok(terkirim.items.some((d: any) => d.id === dlv.id), "pengiriman yang baru selesai ikut tampil");
+  assert.ok(terkirim.items.every((d: PengirimanDTO) => d.status === "Terkirim"), "semua baris hasil filter berstatus Terkirim");
+  assert.ok(terkirim.items.some((d: PengirimanDTO) => d.id === dlv.id), "pengiriman yang baru selesai ikut tampil");
 
   const cari = expectOk(await api("GET", `/pengiriman?search=${encodeURIComponent(dlv.noPengiriman)}`), 200, "search noPengiriman");
-  assert.ok(cari.items.some((d: any) => d.id === dlv.id), "search noPengiriman menemukan barisnya");
-  assert.ok(cari.items.every((d: any) => d.noPengiriman === dlv.noPengiriman), "hasil search tersaring ke noPengiriman tsb");
+  assert.ok(cari.items.some((d: PengirimanDTO) => d.id === dlv.id), "search noPengiriman menemukan barisnya");
+  assert.ok(cari.items.every((d: PengirimanDTO) => d.noPengiriman === dlv.noPengiriman), "hasil search tersaring ke noPengiriman tsb");
 });
 
 // ---------------------------------------------------------------------------
@@ -350,4 +353,66 @@ test("TC-PENGIRIMAN-14 body bukan JSON ditolak (400)", async () => {
   const body = await res.json();
   assert.equal(body?.error?.code, "VALIDATION_ERROR");
   assert.equal(body?.error?.message, "Body request bukan JSON yang valid.");
+});
+
+test("Commerce membuat pengiriman sebelum GET dan berbagi transisi dengan Pengiriman", async () => {
+  const { noPesanan } = await buatPesananCommerce();
+  const path = `/pesanan/${noPesanan}`;
+  expectFail(await api("PATCH", path, { statusPengiriman: "Selesai" }), 422, "VALIDATION_ERROR", "lompat");
+  expectFail(await api("PATCH", path, { kurirId: ctx.nonKurirId }), 422, "VALIDATION_ERROR", "nonkurir");
+  expectOk(await api("PATCH", path, { kurirId: ctx.kurirId }), 200, "mulai tanpa GET");
+  const dlv = await cariPengiriman(noPesanan);
+  assert.equal(dlv.events.length, 2);
+  assert.equal(dlv.kurir.id, ctx.kurirId);
+  const results = await Promise.all([
+    api("PATCH", path, { statusPengiriman: "Selesai" }),
+    api("PATCH", `/pengiriman/${dlv.id}`, { aksi: "selesai" }),
+  ]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 422]);
+  expectFail(await api("PATCH", path, { statusPengiriman: "Menunggu Kurir" }), 422, "VALIDATION_ERROR", "reset");
+  const akhir = await cariPengiriman(noPesanan);
+  assert.equal(akhir.statusPembayaran, "Lunas");
+  assert.deepEqual(akhir.events.map((e: { judul: string }) => e.judul).sort(),
+    ["Pengiriman dimulai", "Pengiriman terkirim", "Pesanan siap dikirim"]);
+  assert.equal(expectOk(await api("GET", path)).status, "Selesai");
+});
+
+test("kredit terkirim lewat Commerce menunggu pelunasan dan tidak menjadi COD", async () => {
+  const d = await buatPengiriman({ metodeBayar: "Kredit — Cicil 3 Bulan" });
+  assert.equal(d.statusPembayaran, "Belum Lunas");
+  const path = `/pesanan/${d.noPesanan}`;
+  expectOk(await api("PATCH", `/pengiriman/${d.id}`, { aksi: "kirim" }));
+  const hasil = expectOk(await api("PATCH", path, { statusPengiriman: "Selesai" }));
+  assert.equal(hasil.status, "Diproses");
+  assert.equal(hasil.statusPengiriman, "Selesai");
+  const bayar = () => api("POST", `/pesanan/kredit/${d.noPesanan}`, { jumlah: 10000 });
+  assert.equal(expectOk(await bayar()).sisa, 10000);
+  assert.equal((await cariPengiriman(d.noPesanan)).statusPembayaran, "Belum Lunas");
+  assert.equal(expectOk(await bayar()).sisa, 0);
+  assert.equal((await cariPengiriman(d.noPesanan)).statusPembayaran, "Lunas");
+  assert.equal(expectOk(await api("GET", path)).status, "Selesai");
+});
+
+test("pelunasan sebelum pengiriman tetap menunggu penerimaan barang", async () => {
+  const d = await buatPengiriman({ metodeBayar: "Kredit" });
+  const path = `/pesanan/${d.noPesanan}`;
+  expectOk(await api("POST", `/pesanan/kredit/${d.noPesanan}`, { jumlah: 20000 }));
+  assert.equal(expectOk(await api("GET", path)).status, "Diproses");
+  assert.equal((await cariPengiriman(d.noPesanan)).statusPembayaran, "Lunas");
+  expectOk(await api("PATCH", path, { kurirId: ctx.kurirId }));
+  expectOk(await api("PATCH", `/pengiriman/${d.id}`, { aksi: "selesai" }));
+  assert.equal(expectOk(await api("GET", path)).status, "Selesai");
+});
+
+test("retur sebagian mengurangi saldo pengiriman kredit yang sudah diterima", async () => {
+  const d = await buatPengiriman({ metodeBayar: "Kredit" });
+  const path = `/pengiriman/${d.id}`;
+  expectOk(await api("PATCH", path, { aksi: "kirim" }));
+  assert.equal(expectOk(await api("PATCH", path, { aksi: "selesai" })).statusPembayaran, "Belum Lunas");
+  expectOk(await api("POST", `/pesanan/kredit/${d.noPesanan}`, { jumlah: 10000 }));
+  expectOk(await api("POST", `/pesanan/${d.noPesanan}/retur`, {
+    tipe: "sebagian", alasan: "uji kredit", items: [{ namaProduk: ctx.namaProduk, harga: 10000, qty: 1 }],
+  }), 201);
+  assert.equal((await cariPengiriman(d.noPesanan)).statusPembayaran, "Lunas");
+  assert.equal(expectOk(await api("GET", `/pesanan/${d.noPesanan}`)).status, "Selesai");
 });

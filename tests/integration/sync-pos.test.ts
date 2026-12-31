@@ -1,4 +1,5 @@
 import { test, before } from "node:test";
+import type { IndeksSinkron } from "../../src/lib/sync-types.ts";
 import { api, login, registerAdmin, expectOk, assert, uid, getBaseUrl } from "./harness.mjs";
 
 /**
@@ -74,10 +75,36 @@ before(async () => {
     sku: `POS-${uid("p").toUpperCase()}`.slice(0, 20), nama: NAMA_PRODUK, status: "active",
     kategoriKode, merkKode, satuan: [{ satuanKode, kodeItem: `POS-${uid("i")}`, harga: 10000 }],
   });
+  await api("POST", "/products/produk", {
+    sku: `DEL-${uid("p").toUpperCase()}`.slice(0, 20), nama: uid("Delta"), status: "active",
+    kategoriKode, merkKode, satuan: [{ satuanKode, kodeItem: `DEL-${uid("i")}`, harga: 10000 }],
+  });
   const daftar = await api("GET", "/products/produk?pageSize=50");
   const produk = ((daftar.json?.data?.items ?? []) as Array<{ nama: string; satuan: Array<{ id: number }> }>).find((p) => p.nama === NAMA_PRODUK);
   satuanId = produk?.satuan?.[0]?.id ?? 0;
   assert.ok(satuanId > 0, "produk uji bersatuan siap");
+});
+
+test("Voucher POS tersimpan dan kuota terhitung sekali saat push diulang", async () => {
+  const kode = uid("POS").toUpperCase();
+  expectOk(await api("POST", "/promo", {
+    kode, nama: `Voucher ${kode}`, tipe: "Diskon Nominal", nilaiDiskon: 5000,
+    minimalBelanja: 0, batasKuota: 1, isActive: true,
+    tanggalMulai: new Date(Date.now() - 86400000).toISOString(),
+    tanggalBerakhir: new Date(Date.now() + 86400000).toISOString(),
+  }), 201);
+  const p = pesananPos({ voucher: kode, localId: uid("LOC"), diskonAmount: "5000", total: "15000", uangDiterima: "15000" });
+  for (const duplicate of [false, true]) {
+    const hasil = await push({ pesanan: [p] });
+    const [item] = (hasil.json?.data as { pesanan: Array<Record<string, unknown>> }).pesanan;
+    assert.equal(item.status, "ok");
+    assert.equal(item.duplicate, duplicate);
+    const detail = expectOk(await api("GET", `/pesanan/${item.noPesanan}`), 200);
+    assert.equal(detail.voucher, kode);
+    assert.equal(detail.total, 15000);
+  }
+  const list = expectOk(await api("GET", `/promo?search=${kode}`), 200);
+  assert.equal(list.items.find((r: { kode: string }) => r.kode === kode)?.jumlahDigunakan, 1);
 });
 
 test("TC-SYNCPOS-01 diskonAmount eksplisit POS → total sesuai diskon, bukan penuh", async () => {
@@ -225,10 +252,12 @@ test("TC-SYNCPOS-08 push retur valid ok; retur tidak valid → failed + pesan, b
 
 test("TC-SYNCPOS-09 push shift buka → kas → tutup; idempoten pada clientRef", async () => {
   const kode = `SHIFT-${uid("s").toUpperCase().slice(0, 10)}`;
+  const cepat = new Date();
+  cepat.setMilliseconds(800);
   const buka = {
     aksi: "buka", clientRef: uid("ref"), kode, deviceId: "07",
-    cashierUsername: "kasir.shift", cashierNama: "Kasir Shift", openingBalance: "100000",
-    openedAt: new Date().toISOString(),
+    cashierUsername: uid("kasir.shift"), cashierNama: "Kasir Shift", openingBalance: "100000",
+    openedAt: cepat.toISOString(),
   };
   const h1 = await push({ shift: [buka] });
   const r1 = (h1.json?.data as { shift: Array<Record<string, unknown>> }).shift[0];
@@ -255,7 +284,7 @@ test("TC-SYNCPOS-09 push shift buka → kas → tutup; idempoten pada clientRef"
   // Tutup shift.
   const tutup = {
     aksi: "tutup", clientRef: uid("ref"), kode, closingBalance: "95000",
-    closedAt: new Date().toISOString(),
+    closedAt: new Date(cepat.getTime() + 10).toISOString(),
   };
   const h3 = await push({ shift: [tutup] });
   const r3 = (h3.json?.data as { shift: Array<Record<string, unknown>> }).shift[0];
@@ -266,4 +295,192 @@ test("TC-SYNCPOS-09 push shift buka → kas → tutup; idempoten pada clientRef"
   const h3b = await push({ shift: [tutup] });
   const r3b = (h3b.json?.data as { shift: Array<Record<string, unknown>> }).shift[0];
   assert.equal(r3b.duplicate, true, "tutup ulang → duplicate");
+});
+
+test("batch offline kredit dengan nomor bentrok, cicilan, retur dan retry", async () => {
+  const noPesanan = `POS-${uid("n")}`;
+  await push({ pesanan: [pesananPos({ noPesanan, localId: uid("lama") })] });
+  const batch = {
+    pesanan: [pesananPos({ noPesanan, localId: uid("baru"), metodeBayar: "Kredit", uangDiterima: "0" })],
+    kreditPembayaran: [{ noPesanan, clientRef: uid("pay"), jumlah: "15000" }],
+    retur: [{ noPesanan, noRetur: uid("ret"), tipe: "semua", alasan: "uji",
+      items: [{ namaProduk: NAMA_PRODUK, qty: 2, harga: "10000" }] }],
+  };
+  for (const duplicate of [false, true]) {
+    const hasil = await push(batch);
+    const data = hasil.json?.data as Record<string, Array<{ status: string; duplicate: boolean; noPesanan: string }>>;
+    for (const key of ["pesanan", "retur", "kreditPembayaran"]) {
+      assert.equal(data[key][0].status, "ok", key);
+      assert.equal(data[key][0].duplicate, duplicate, key);
+    }
+    const nomor = data.pesanan[0].noPesanan;
+    assert.notEqual(nomor, noPesanan);
+    const detail = expectOk(await api("GET", `/pesanan/${nomor}?retur=1`), 200, "detail");
+    assert.equal(detail.items[0].selisihStok, 2);
+    assert.equal(detail.riwayatRetur.refund, 15000);
+    assert.equal(detail.riwayatRetur.nilai, 20000);
+    assert.equal(detail.riwayatRetur.terbayar, 15000);
+    assert.equal(expectOk(await api("GET", `/pesanan/${noPesanan}`), 200, "pesanan lama").status, "Selesai");
+  }
+});
+
+test("retry pelunasan POS paralel dilaporkan duplikat sekali, nominal berbeda ditolak", async () => {
+  const noPesanan = uid("KR");
+  await push({ pesanan: [pesananPos({ noPesanan, metodeBayar: "Kredit", uangDiterima: "0" })] });
+  const clientRef = uid("pay");
+  async function bayar(jumlah: string) {
+    const r = await push({ kreditPembayaran: [{ noPesanan, clientRef, jumlah }] });
+    return (r.json?.data as { kreditPembayaran: { status: string; duplicate: boolean }[] }).kreditPembayaran[0];
+  }
+  const hasil = await Promise.all([bayar("20000"), bayar("20000")]);
+  assert.ok(hasil.every(r => r.status === "ok"));
+  assert.deepEqual(hasil.map(r => r.duplicate).sort(), [false, true]);
+  assert.equal((await bayar("20000")).duplicate, true);
+  assert.equal((await bayar("19999")).status, "failed");
+  const detail = expectOk(await api("GET", `/pesanan/kredit/${noPesanan}`), 200, "kredit lunas");
+  assert.equal(detail.pembayaran.length, 1);
+  assert.equal(detail.sisa, 0);
+});
+
+test("rekap shift memisahkan pembayaran parsial, tunai, non-tunai, kredit dan data lama", async () => {
+  const kode = uid("SHF");
+  const kasirUsername = uid("shift");
+  const waktu = (offset: number) => new Date(Date.now() - offset).toISOString();
+  const jual = (metodeBayar: string, ekstra = {}) => pesananPos({
+    noPesanan: uid("ORD"), localId: uid("jual"), terjadiAt: waktu(60000),
+    kasirUsername, metodeBayar, ...ekstra,
+  });
+  const campur = { bayarTunai: "6000", bayarQris: "14000" };
+  const batch = await push({
+    pesanan: [
+      jual("Parsial (Cash - QRIS)", campur), jual("Tunai", campur),
+      jual("Parsial (Cash - QRIS)", { uangDiterima: "7000" }),
+      jual("Tunai"), jual("QRIS"), jual("Kredit", { uangDiterima: "0" }),
+      jual("Tunai", { terjadiAt: waktu(3000) }), // setelah tutup, sebelum push
+    ],
+    shift: [
+      { aksi: "buka", kode, deviceId: "07", clientRef: uid("b"), cashierUsername: kasirUsername,
+        cashierNama: "Kasir Uji", openingBalance: "100000", openedAt: waktu(120000) },
+      { aksi: "tutup", kode, clientRef: uid("t"), closingBalance: "139000", closedAt: waktu(10000) },
+    ],
+  });
+  const hasil = batch.json?.data as Record<string, { status: string }[]>;
+  assert.ok([...hasil.pesanan, ...hasil.shift].every(r => r.status === "ok"));
+  const detail = expectOk(await api("GET", `/shift/${kode}`), 200, "detail shift");
+  assert.equal(Number(detail.rekap.totalTunai), 39000);
+  assert.equal(Number(detail.rekap.totalNonTunai), 61000);
+  assert.equal(Number(detail.rekap.totalKredit), 20000);
+  assert.equal(Number(detail.rekap.harapanKas), 139000);
+  assert.equal(Number(detail.selisih), 0);
+});
+
+test("pull memakai cursor terpisah dari waktu sinkron dan menolak cursor rusak", async () => {
+  const awal = expectOk(await api("GET", "/sync/pull?limit=1"), 200, "pull pertama");
+  assert.equal(awal.produk.length, 1);
+  assert.ok(awal.nextCursor);
+  const lanjut = expectOk(await api("GET", `/sync/pull?limit=1&cursor=${awal.nextCursor}`), 200, "pull kedua");
+  assert.equal(lanjut.next, awal.next);
+  assert.notEqual(lanjut.produk[0].id, awal.produk[0].id);
+  assert.notEqual(lanjut.nextCursor, awal.nextCursor);
+  assert.equal((await api("GET", "/sync/pull?cursor=rusak")).status, 422);
+});
+
+test("indeks POS mencakup semua halaman dan mengeluarkan promo yang dihapus", async () => {
+  const promo = expectOk(await api("POST", "/promo", {
+    kode: uid("IDX").toUpperCase(), nama: uid("Indeks"), tipe: "Diskon Nominal",
+    nilaiDiskon: 5000, minimalBelanja: 0, batasKuota: 1, isActive: true,
+    tanggalMulai: new Date(Date.now() - 86400000).toISOString(),
+    tanggalBerakhir: new Date(Date.now() + 86400000).toISOString(),
+  }), 201);
+  async function semua(limit: number) {
+    let setelah = 0;
+    const ids = { produk: [] as number[], produkSatuan: [] as number[], promo: [] as number[], stok: [] as number[] };
+    for (;;) {
+      const data = expectOk(await api("GET", `/sync/pull?indeks=1&limit=${limit}&setelah=${setelah}`), 200);
+      const halaman: IndeksSinkron = data.indeks;
+      assert.equal(halaman.setelah, setelah);
+      for (const key of ["produk", "produkSatuan", "promo"] as const) ids[key].push(...halaman[key]);
+      ids.stok.push(...halaman.stok.map(([id]) => id));
+      if (halaman.lanjut === null) break;
+      assert.ok(halaman.lanjut > setelah);
+      setelah = halaman.lanjut;
+    }
+    return ids;
+  }
+  const awal = await semua(2);
+  assert.deepEqual(awal, await semua(5000));
+  assert.ok(awal.produkSatuan.includes(satuanId));
+  assert.ok(awal.promo.includes(promo.id));
+  expectOk(await api("DELETE", `/promo/${promo.id}`), 200);
+  assert.ok(!(await semua(5000)).promo.includes(promo.id));
+  assert.equal((await api("GET", "/sync/pull?indeks=1&setelah=-1")).status, 422);
+});
+
+test("Shift offline memakai kode asal untuk angsuran dan refund serta menerima retry kas setelah tutup", async () => {
+  const kode = uid("SHF");
+  const kasir = uid("kasir");
+  const kredit = pesananPos({ metodeBayar: "Kredit", uangDiterima: "0", kodeShift: kode, kasirUsername: kasir });
+  const tunai = pesananPos({ kodeShift: kode, kasirUsername: kasir });
+  const kas = { aksi: "kas", kode, clientRef: uid("kas"), jumlah: "5000", tipe: "keluar", dicatatOleh: kasir };
+  const batch = await push({
+    pesanan: [kredit, tunai],
+    kreditPembayaran: [{ kodeShift: kode, noPesanan: kredit.noPesanan, clientRef: uid("pay"), jumlah: "15000", dicatatOleh: "Nama Lengkap" }],
+    retur: [{ kodeShift: kode, noPesanan: tunai.noPesanan, noRetur: uid("ret"), tipe: "semua", alasan: "uji",
+      items: [{ namaProduk: NAMA_PRODUK, qty: 2, harga: "10000" }] }],
+    shift: [
+      { aksi: "buka", kode, deviceId: "07", clientRef: uid("b"), cashierUsername: kasir,
+        cashierNama: "Kasir Uji", openingBalance: "100000", openedAt: "2026-01-01T01:00:00Z" },
+      kas,
+      { aksi: "tutup", kode, clientRef: uid("t"), closingBalance: "110000", closedAt: "2026-01-01T02:00:00Z" },
+    ],
+  });
+  const hasil = batch.json?.data as Record<string, { status: string }[]>;
+  for (const entitas of ["pesanan", "kreditPembayaran", "retur", "shift"]) {
+    for (const item of hasil[entitas]) assert.equal(item.status, "ok", JSON.stringify(item));
+  }
+  const ulang = await push({ shift: [kas, { ...kas, jumlah: "1000" }, { ...kas, clientRef: uid("baru") }] });
+  const rows = (ulang.json?.data as { shift: { status: string; duplicate: boolean }[] }).shift;
+  assert.deepEqual(rows.map(r => r.status), ["ok", "failed", "failed"]);
+  assert.equal(rows[0].duplicate, true);
+  const detail = expectOk(await api("GET", `/shift/${kode}`), 200, "detail shift offline");
+  assert.equal(detail.kas.length, 1);
+  assert.equal(Number(detail.rekap.angsuran), 15000);
+  assert.equal(Number(detail.rekap.retur), 20000);
+  assert.equal(Number(detail.rekap.harapanKas), 110000);
+  assert.equal(Number(detail.selisih), 0);
+});
+
+test("Riwayat POS memuat pembayaran dan retur backoffice serta mempertahankan waktu offline", async () => {
+  const localId = uid("offline");
+  const order = pesananPos({ localId, metodeBayar: "Kredit", uangDiterima: "0", terjadiAt: "2026-01-01T01:00:00Z" });
+  const noPesanan = order.noPesanan;
+  const terjadiAt = "2026-01-01T16:59:00.000Z";
+  const batch = {
+    pesanan: [order],
+    kreditPembayaran: [{ noPesanan, jumlah: "5000", clientRef: uid("ref"), terjadiAt }],
+    retur: [{ noPesanan, noRetur: uid("rt"), tipe: "sebagian", alasan: "rusak", terjadiAt,
+      items: [{ namaProduk: NAMA_PRODUK, qty: 1, harga: "10000" }] }],
+  };
+  await push(batch);
+  await push(batch);
+  const baca = async (localIds: string[]) => fetch(getBaseUrl().replace(/\/$/, "") + "/api/backoffice-sudirja/pos/sync/riwayat", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": apiKey },
+    body: JSON.stringify({ localIds }),
+  });
+  assert.equal((await baca([])).status, 422);
+  assert.equal((await baca(Array(101).fill(localId))).status, 422);
+  const awal = (await (await baca([localId, uid("asing")])).json()).data.pesanan;
+  assert.equal(awal.length, 1);
+  assert.equal(awal[0].pembayaran.length, 1);
+  assert.equal(awal[0].pembayaran[0].terjadiAt, terjadiAt);
+  assert.equal(awal[0].retur[0].terjadiAt, terjadiAt);
+  expectOk(await api("POST", `/pesanan/kredit/${noPesanan}`, { jumlah: 5000 }));
+  expectOk(await api("POST", `/pesanan/${noPesanan}/retur`, {
+    tipe: "sebagian", alasan: "rusak lagi", items: [{ namaProduk: NAMA_PRODUK, qty: 1, harga: 10000 }],
+  }), 201);
+  const [akhir] = (await (await baca([localId])).json()).data.pesanan;
+  assert.equal(akhir.pembayaran.length, 2);
+  assert.equal(akhir.retur.length, 2);
+  assert.equal(akhir.status, "Dikembalikan");
+  assert.equal(akhir.retur[1].items[0].qty, 1);
 });

@@ -54,18 +54,24 @@ interface AgregatRow extends RowDataPacket {
   jumlah: number;
 }
 
-/** Agregat penjualan & qty utk rentang (status bukan dibatalkan/dikembalikan). */
+// Status Dikembalikan juga dipakai retur sebagian. Hitung sisa per pesanan
+// sebelum dikelompokkan agar baris retur tidak menggandakan penjualan.
+const PENJUALAN_BERSIH = `(
+  SELECT p.id, p.created_at,
+         GREATEST(0, p.total - COALESCE((SELECT SUM(ri.subtotal) FROM retur_pesanan rp
+           JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id), 0)) AS total,
+         (SELECT SUM(pi.qty) FROM pesanan_item pi WHERE pi.pesanan_id = p.id)
+           - COALESCE((SELECT SUM(ri.qty) FROM retur_pesanan rp
+             JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id), 0) AS qty
+  FROM pesanan p WHERE p.created_at >= ? AND p.created_at <= ? AND p.status <> 'Dibatalkan'
+) p WHERE p.qty > 0`;
+
 async function agregatPenjualan(from: string, to: string): Promise<{ total: number; jumlah: number; produkTerjual: number }> {
   const { rows } = await query<AgregatRow[]>(
-    `SELECT COALESCE(SUM(p.total),0) AS total,
-            COUNT(p.id) AS jumlah,
-            COALESCE((SELECT SUM(pi.qty) FROM pesanan_item pi WHERE pi.pesanan_id IN
-              (SELECT id FROM pesanan p2 WHERE p2.created_at >= ? AND p2.created_at <= ?
-               AND p2.status NOT IN ('Dibatalkan','Dikembalikan'))),0) AS produk_terjual
-     FROM pesanan p
-     WHERE p.created_at >= ? AND p.created_at <= ?
-       AND p.status NOT IN ('Dibatalkan','Dikembalikan')`,
-    [from, to, from, to],
+    `SELECT COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah,
+            COALESCE(SUM(p.qty),0) AS produk_terjual
+     FROM ${PENJUALAN_BERSIH}`,
+    [from, to],
   );
   const r = rows[0] as AgregatRow & { produk_terjual: number };
   return { total: Number(r?.total ?? 0), jumlah: Number(r?.jumlah ?? 0), produkTerjual: Number(r?.produk_terjual ?? 0) };
@@ -84,9 +90,7 @@ async function grafikPenjualan(range: "7" | "30" | "year", from: string, to: str
   if (range === "year") {
     const { rows } = await query<RowDataPacket[]>(
       `SELECT DATE_FORMAT(p.created_at, '%Y-%m') AS bln, COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah
-       FROM pesanan p
-       WHERE p.created_at >= ? AND p.created_at <= ?
-         AND p.status NOT IN ('Dibatalkan','Dikembalikan')
+       FROM ${PENJUALAN_BERSIH}
        GROUP BY bln ORDER BY bln ASC`,
       [from, to],
     );
@@ -98,9 +102,7 @@ async function grafikPenjualan(range: "7" | "30" | "year", from: string, to: str
   }
   const { rows } = await query<RowDataPacket[]>(
     `SELECT DATE(p.created_at) AS tgl, COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah
-     FROM pesanan p
-     WHERE p.created_at >= ? AND p.created_at <= ?
-       AND p.status NOT IN ('Dibatalkan','Dikembalikan')
+     FROM ${PENJUALAN_BERSIH}
      GROUP BY tgl ORDER BY tgl ASC`,
     [from, to],
   );

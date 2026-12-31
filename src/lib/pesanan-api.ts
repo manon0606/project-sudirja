@@ -47,8 +47,8 @@ export function listPesanan(params: PesananListParams = {}): Promise<PesananList
   return apiFetch<PesananListResponse>(`/api/backoffice-sudirja/pesanan${query ? `?${query}` : ""}`);
 }
 
-export function getPesanan(noPesanan: string): Promise<PesananDTO> {
-  return apiFetch<PesananDTO>(`/api/backoffice-sudirja/pesanan/${encodeURIComponent(noPesanan)}`);
+export function getPesanan(noPesanan: string, untukRetur = false): Promise<PesananDTO> {
+  return apiFetch<PesananDTO>(`/api/backoffice-sudirja/pesanan/${encodeURIComponent(noPesanan)}${untukRetur ? "?retur=1" : ""}`);
 }
 
 export function createPesanan(input: CreatePesananInput): Promise<PesananDTO> {

@@ -1,6 +1,10 @@
 import "server-only";
+import { hitungTotalPembelian, hitungSisaHutangPiutang as hitungSisaHutang, labaItemDto, round2 } from "@/lib/perhitungan-pembelian";
+export { hitungSisaHutang };
+import { mutasiStok } from "@/lib/mutasi-stok";
+import { nomorDokumen } from "@/lib/nomor-dokumen";
 
-import { execute, query, withTransaction } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 import type { ResultSetHeader, RowDataPacket, PoolConnection } from "mysql2/promise";
 import type {
   BayarPembelianInput,
@@ -124,25 +128,12 @@ function toItemDTO(r: ItemRow, pecahan: PembelianPecahanDTO[] = [], bahan: Pembe
 }
 
 function computeRingkasan(items: PembelianItemDTO[], ppn: number): { totalPembelian: number; totalBiayaRepack: number; totalPpn: number; grandTotal: number; estimasiLaba: number } {
-  const round2 = (n: number) => Math.round(n * 100) / 100;
   const totalBiayaRepack = round2(items.reduce((sum, it) => sum + it.biayaRepack, 0));
   // Biaya bahan repack menambah biaya pembelian (tidak menambah stok).
-  const totalPembelian = round2(items.reduce((sum, it) => sum + it.subtotal, 0) + totalBiayaRepack);
-  const totalPpn = round2(totalPembelian * ppn / 100);
-  const grandTotal = round2(totalPembelian + totalPpn);
-  const estimasiLaba = items.reduce((sum, it) => {
-    // Item dengan pecahan: laba dihitung per pecahan memakai alokasi HPP
-    // (satuan beli tidak dijual, jadi harga beli item tidak bisa dipakai).
-    // Alokasi HPP pecahan sudah memuat biaya bahan repack (subtotal + bahan),
-    // jadi biaya repack TIDAK dikurangi lagi — hanya item tanpa pecahan yang
-    // mengurangi laba dengan biaya bahan.
-    if (it.pecahan.length) {
-      const labaPecahan = it.pecahan.reduce((s, p) => s + ((p.hargaJualSatuan ?? 0) - p.hargaBeliAlokasi) * p.qty, 0);
-      return sum + round2(labaPecahan);
-    }
-    const beliEfektif = it.hargaBeli * (1 - it.diskon / 100);
-    return sum + round2((it.hargaJual - beliEfektif) * it.qty - it.biayaRepack);
-  }, 0);
+  const { totalPembelian, totalPpn, grandTotal } = hitungTotalPembelian({
+    subtotal: items.reduce((sum, it) => sum + it.subtotal, 0), biayaRepack: totalBiayaRepack, ppn,
+  });
+  const estimasiLaba = items.reduce((sum, it) => sum + round2(labaItemDto(it)), 0);
   return { totalPembelian, totalBiayaRepack, totalPpn, grandTotal, estimasiLaba };
 }
 
@@ -150,7 +141,6 @@ function computeRingkasan(items: PembelianItemDTO[], ppn: number): { totalPembel
 // Fungsi murni hutang (tanpa DB — bisa diuji langsung)
 // ---------------------------------------------------------------------------
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /**
  * Label periode kredit (persis 4 nilai desain) → tambahan bulan ke tanggal
@@ -206,10 +196,7 @@ export function hitungJatuhTempo(tanggal: string | Date, periodeKredit: string |
   return `${year}-${pad(month + 1)}-${pad(day)}`;
 }
 
-/** Sisa hutang = grandTotal − Σ pembayaran; ≤ 0 berarti lunas. */
-export function hitungSisaHutang(grandTotal: number, totalDibayar: number): number {
-  return round2(grandTotal - totalDibayar);
-}
+
 
 /** Status hutang dari sisa: lunas bila sisa ≤ 0. */
 export function hitungStatusHutang(sisaHutang: number): StatusHutang {
@@ -577,22 +564,7 @@ export class BayarPembelianError extends Error {
 // ---------------------------------------------------------------------------
 
 async function generateNo(conn?: PoolConnection): Promise<string> {
-  const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const prefix = `PO-${ymd}-`;
-  // Nomor berikutnya diambil dari MAX(urutan) — bukan COUNT — supaya penghapusan
-  // pembelian (atau baris dari sumber lain) tidak menghasilkan nomor duplikat.
-  const q = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_pembelian, ?) AS UNSIGNED)), 0) maks FROM pembelian WHERE no_pembelian LIKE ?`;
-  const args = [prefix.length + 1, `${prefix}%`];
-  const urut = async (): Promise<number> => {
-    if (conn) {
-      const [rows] = await conn.query<RowDataPacket[]>(q, args);
-      return Number(rows[0]?.maks ?? 0);
-    }
-    const { rows } = await query<RowDataPacket[]>(q, args);
-    return Number(rows[0]?.maks ?? 0);
-  };
-  return `${prefix}${String((await urut()) + 1).padStart(3, "0")}`;
+  return nomorDokumen("PO", conn);
 }
 
 async function supplierExists(id: number, conn?: PoolConnection): Promise<boolean> {
@@ -603,23 +575,6 @@ async function supplierExists(id: number, conn?: PoolConnection): Promise<boolea
   }
   const { rows } = await query<RowDataPacket[]>(q, [id]);
   return rows.length > 0;
-}
-
-/** Mutasi stok satuan (tambah utk pembelian) + catat stok_history. */
-async function mutasiStok(conn: PoolConnection, produkSatuanId: number, delta: number, catatan: string | null): Promise<void> {
-  if (delta === 0) return;
-  const [stokRows] = await conn.query<RowDataPacket[]>(`SELECT id, qty FROM stok WHERE produk_satuan_id = ? LIMIT 1`, [produkSatuanId]);
-  let stok = stokRows[0] as { id: number; qty: number } | undefined;
-  if (!stok) {
-    const [ins] = await conn.query<ResultSetHeader>(`INSERT INTO stok (produk_satuan_id, qty, buffer_stok) VALUES (?, 0, 0)`, [produkSatuanId]);
-    stok = { id: ins.insertId, qty: 0 };
-  }
-  const qtyBaru = Math.max(0, stok.qty + delta);
-  await conn.query(`UPDATE stok SET qty = ? WHERE id = ?`, [qtyBaru, stok.id]);
-  await conn.query(
-    `INSERT INTO stok_history (stok_id, tipe, qty_delta, qty_sebelum, qty_sesudah, catatan) VALUES (?, ?, ?, ?, ?, ?)`,
-    [stok.id, delta > 0 ? "in" : "out", delta, stok.qty, qtyBaru, (catatan ?? "").slice(0, 255)],
-  );
 }
 
 /** Resolve info satuan (pastikan satuan milik produk/sku). */
@@ -646,7 +601,6 @@ function hitungAlokasi(
   totalBeli: number,
   pecahan: CreatePembelianPecahanInput[],
 ): Array<{ hargaBeliAlokasi: number; subtotalAlokasi: number }> {
-  const round2 = (n: number) => Math.round(n * 100) / 100;
   const weights = pecahan.map((p) => (p.isiBase && p.isiBase > 0 ? p.isiBase : 1) * p.qty);
   const manual = pecahan.map((p) => (typeof p.hargaBeliAlokasi === "number" && p.hargaBeliAlokasi >= 0 ? p.hargaBeliAlokasi : null));
   const hasil = pecahan.map(() => ({ hargaBeliAlokasi: 0, subtotalAlokasi: 0 }));
@@ -793,7 +747,9 @@ export async function createPembelian(input: CreatePembelianInput): Promise<Pemb
 export async function deletePembelian(id: number): Promise<boolean> {
   const current = await getPembelianById(id);
   if (!current) return false;
-  await withTransaction(async (conn) => {
+  return withTransaction(async (conn) => {
+    const [rows] = await conn.query<RowDataPacket[]>("SELECT id FROM pembelian WHERE id = ? FOR UPDATE", [id]);
+    if (!rows.length) return false;
     // Batalkan stok: pecahan dibalik per satuan pecahan, sisanya per satuan beli.
     for (const it of current.items) {
       if (it.pecahan.length) {
@@ -806,8 +762,8 @@ export async function deletePembelian(id: number): Promise<boolean> {
       await mutasiStok(conn, it.produkSatuanId, -it.qty, `Pembelian ${current.noPembelian} dihapus — ${it.namaProduk}`);
     }
     await conn.query(`DELETE FROM pembelian WHERE id = ?`, [id]);
+    return true;
   });
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -836,8 +792,11 @@ export async function bayarPembelian(id: number, input: BayarPembelianInput): Pr
   }
 
   await withTransaction(async (conn) => {
-    // Cek ulang sisa di dalam transaksi — dua angsuran bersamaan tidak boleh
-    // membuat total pembayaran melebihi hutang.
+    // Kunci induk sebelum pembacaan saldo pertama, termasuk saat belum ada angsuran.
+    const [induk] = await conn.query<RowDataPacket[]>(
+      "SELECT id FROM pembelian WHERE id = ? FOR UPDATE", [id],
+    );
+    if (!induk.length) throw new BayarPembelianError("NOT_FOUND", "Pembelian tidak ditemukan.");
     const [rows] = await conn.query<RowDataPacket[]>(
       `SELECT COALESCE(SUM(jumlah), 0) AS terbayar FROM pembelian_bayar WHERE pembelian_id = ?`,
       [id],

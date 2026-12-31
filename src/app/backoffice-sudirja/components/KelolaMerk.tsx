@@ -1,4 +1,5 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import { ApiClientError } from "@/lib/api-client";
@@ -51,7 +52,7 @@ export default function KelolaMerk() {
     return () => document.removeEventListener("mousedown", onDown);
   }, [showAddMenu]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -62,18 +63,16 @@ export default function KelolaMerk() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection === "desc" ? "desc" : "asc",
       });
+      if (signal.aborted) return;
       setMerkData(result.items);
       setPagination(prev => ({ ...prev, total: result.pagination.total, totalPages: result.pagination.totalPages }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : "Gagal memuat data merk.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, sortField, sortDirection, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, sortField, sortDirection, pagination.page, pagination.pageSize]));
 
   const handleSort = (field: SortField) => {
     setPagination(prev => ({ ...prev, page: 1 }));
@@ -205,7 +204,7 @@ export default function KelolaMerk() {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
             {searchQuery && (
               <button
@@ -317,7 +316,7 @@ export default function KelolaMerk() {
                         style={{
                           color: '#1a0408',
                           '--tw-ring-color': '#27b446'
-                        } as any}
+                        }}
                       >
                         <option value={10}>10</option>
                         <option value={25}>25</option>
@@ -500,7 +499,7 @@ function AddMerkModal({ onClose, onAdd }: AddMerkModalProps) {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
           </div>
         </div>
@@ -598,7 +597,7 @@ function EditMerkModal({ merk, onClose, onUpdate }: EditMerkModalProps) {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
           </div>
         </div>

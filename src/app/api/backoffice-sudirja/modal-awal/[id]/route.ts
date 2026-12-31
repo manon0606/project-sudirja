@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { deleteModalAwal } from "@/lib/modal-awal-service";
 
 type Ctx = { params: Promise<{ id: string }> };

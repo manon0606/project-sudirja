@@ -1,4 +1,5 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import { ApiClientError } from "@/lib/api-client";
@@ -51,7 +52,7 @@ export default function KelolaSatuan() {
     return () => document.removeEventListener("mousedown", onDown);
   }, [showAddMenu]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -66,18 +67,16 @@ export default function KelolaSatuan() {
         sortBy,
         sortOrder: sortDirection === "desc" ? "desc" : "asc",
       });
+      if (signal.aborted) return;
       setSatuanData(result.items);
       setPagination(prev => ({ ...prev, total: result.pagination.total, totalPages: result.pagination.totalPages }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : "Gagal memuat data satuan.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, sortField, sortDirection, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, sortField, sortDirection, pagination.page, pagination.pageSize]));
 
   const clearSort = () => {
     setSortField(null);
@@ -215,7 +214,7 @@ export default function KelolaSatuan() {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
             {searchQuery && (
               <button
@@ -340,7 +339,7 @@ export default function KelolaSatuan() {
                         style={{
                           color: '#1a0408',
                           '--tw-ring-color': '#27b446'
-                        } as any}
+                        }}
                       >
                         <option value={10}>10</option>
                         <option value={25}>25</option>
@@ -530,7 +529,7 @@ function AddSatuanModal({ onClose, onAdd }: AddSatuanModalProps) {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
           </div>
 
@@ -547,7 +546,7 @@ function AddSatuanModal({ onClose, onAdd }: AddSatuanModalProps) {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
             <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
               Berapa banyak unit dasar dalam satuan ini
@@ -655,7 +654,7 @@ function EditSatuanModal({ satuan, onClose, onUpdate }: EditSatuanModalProps) {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
           </div>
 
@@ -671,7 +670,7 @@ function EditSatuanModal({ satuan, onClose, onUpdate }: EditSatuanModalProps) {
               style={{
                 color: '#1a0408',
                 '--tw-ring-color': '#27b446'
-              } as any}
+              }}
             />
           </div>
         </div>

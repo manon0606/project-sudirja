@@ -1,4 +1,5 @@
 import "server-only";
+import { nomorDokumen } from "@/lib/nomor-dokumen";
 
 import { execute, query, withTransaction } from "@/lib/db";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
@@ -33,10 +34,12 @@ export function labelStatusPengiriman(status: PesananStatusPengiriman | null): P
 
 /**
  * Status pembayaran saat baris pengiriman dibuat: pesanan Tunai = bayar di
- * tempat (COD), selain itu sudah lunas.
+ * tempat (COD), kredit mengikuti saldo, metode lain sudah lunas.
  */
-export function statusPembayaranAwal(metodeBayar: string): PengirimanStatusPembayaran {
-  return metodeBayar.trim().toLowerCase() === "tunai" ? "Tagih di Tempat" : "Lunas";
+export function statusPembayaranAwal(metodeBayar: string, total = 1): PengirimanStatusPembayaran {
+  const metode = metodeBayar.trim().toLowerCase();
+  if (metode.startsWith("kredit")) return total > 0 ? "Belum Lunas" : "Lunas";
+  return metode === "tunai" ? "Tagih di Tempat" : "Lunas";
 }
 
 /**
@@ -47,7 +50,7 @@ export function statusPembayaranSetelahAksi(
   current: PengirimanStatusPembayaran,
   aksi: PengirimanAksi,
 ): PengirimanStatusPembayaran {
-  return aksi === "selesai" ? "Lunas" : current;
+  return aksi === "selesai" && current === "Tagih di Tempat" ? "Lunas" : current;
 }
 
 /** Pesan penolakan transisi yang tidak sah (literal, dipakai API & UI). */
@@ -253,11 +256,6 @@ async function runExec(
   return execute(sql, params);
 }
 
-function isDuplicateEntry(e: unknown): boolean {
-  const err = e as { code?: string; errno?: number } | null;
-  return err?.code === "ER_DUP_ENTRY" || err?.errno === 1062;
-}
-
 /** Batas hari (YYYY-MM-DD) zona WIB (UTC+7) → instan UTC. */
 function wibDayBoundary(ymd: string, endOfDay: boolean): Date | string {
   const d = new Date(`${ymd}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}+07:00`);
@@ -269,132 +267,40 @@ function wibDayBoundary(ymd: string, endOfDay: boolean): Date | string {
 // ---------------------------------------------------------------------------
 
 export async function generateNoPengiriman(conn?: PoolConnection): Promise<string> {
-  const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const prefix = `DLV-${ymd}-`;
-  // Nomor berikutnya dari MAX(urutan) — bukan COUNT — supaya penghapusan baris
-  // tidak menghasilkan nomor duplikat (pola pembelian-service).
-  const rows = await runQuery<RowDataPacket[]>(
-    conn,
-    // FOR UPDATE bila di dalam transaksi: current read + kunci rentang —
-    // penomoran paralel terserialisasi dan tidak menghasilkan duplikat.
-    `SELECT COALESCE(MAX(CAST(SUBSTRING(no_pengiriman, ?) AS UNSIGNED)), 0) AS maks
-     FROM pengiriman WHERE no_pengiriman LIKE ?${conn ? " FOR UPDATE" : ""}`,
-    [prefix.length + 1, `${prefix}%`],
+  return nomorDokumen("DLV", conn);
+}
+
+// ---------------------------------------------------------------------------
+// Dibuat bersama pesanan dan stok. Jika nomor bentrok, createPesananTx
+// mengulang seluruh transaksi agar event dan pengiriman tidak terpisah.
+export async function buatPengirimanTx(conn: PoolConnection, pesananId: number) {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT p.no_pesanan, p.created_at, p.metode_bayar, p.total, p.catatan_pengiriman,
+            pg.nama, pg.telepon, pg.alamat, pg.kecamatan,
+            (SELECT ongkir FROM ongkir_kecamatan
+             WHERE kecamatan = pg.kecamatan AND is_active = 1 LIMIT 1) AS ongkir
+     FROM pesanan p LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
+     WHERE p.id = ? AND p.asal_pesanan = 'commerce'`, [pesananId],
   );
-  const maks = Number(rows[0]?.maks ?? 0);
-  return `${prefix}${String(maks + 1).padStart(3, "0")}`;
+  const r = rows[0];
+  if (!r) throw new Error("Pesanan commerce tidak ditemukan.");
+  const nama = (r.nama ?? "").slice(0, 100);
+  const result = await runExec(conn,
+    `INSERT INTO pengiriman
+       (no_pengiriman, pesanan_id, jadwal_kirim, penerima_nama, penerima_telepon,
+        alamat, area, ongkir, status_pembayaran, catatan)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [await generateNoPengiriman(conn), pesananId, r.created_at, nama, r.telepon?.slice(0, 30) ?? null,
+      r.alamat?.slice(0, 255) ?? null, r.kecamatan?.slice(0, 100) ?? null, r.ongkir ?? 0,
+      statusPembayaranAwal(r.metode_bayar, Number(r.total)), r.catatan_pengiriman?.slice(0, 500) || null],
+  );
+  await runExec(conn,
+    "INSERT INTO pengiriman_event (pengiriman_id, judul, deskripsi) VALUES (?, ?, ?)",
+    [result.insertId, "Pesanan siap dikirim",
+      `Paket pesanan ${r.no_pesanan} untuk ${nama || "pelanggan"} telah diperiksa dan diserahkan ke area dispatch.`.slice(0, 255)],
+  );
 }
 
-// ---------------------------------------------------------------------------
-// ensurePengirimanRows — lazy-backfill idempoten (1 pesanan commerce = 1 baris)
-// ---------------------------------------------------------------------------
-
-const BACKFILL_SELECT = `
-  SELECT p.id AS pesanan_id, p.no_pesanan, p.created_at, p.metode_bayar, p.catatan_pengiriman,
-         pg.nama AS pel_nama, pg.telepon AS pel_telepon, pg.alamat AS pel_alamat,
-         pg.kecamatan AS pel_kecamatan
-  FROM pesanan p
-  LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
-  WHERE p.asal_pesanan = 'commerce'
-    AND p.status_pengiriman IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM pengiriman x WHERE x.pesanan_id = p.id)
-  ORDER BY p.id ASC`;
-
-/**
- * Buat baris `pengiriman` (+ event awal) untuk setiap pesanan commerce yang
- * punya `status_pengiriman` tetapi belum punya baris pengiriman. Idempoten:
- * balapan UNIQUE(pesanan_id) diabaikan.
- */
-export async function ensurePengirimanRows(conn?: PoolConnection): Promise<number> {
-  const rows = await runQuery<RowDataPacket[]>(conn, BACKFILL_SELECT, []);
-  if (!rows.length) return 0;
-
-  let dibuat = 0;
-  for (const r of rows as Array<{
-    pesanan_id: number;
-    no_pesanan: string;
-    created_at: Date | string;
-    metode_bayar: string;
-    catatan_pengiriman: string | null;
-    pel_nama: string | null;
-    pel_telepon: string | null;
-    pel_alamat: string | null;
-    pel_kecamatan: string | null;
-  }>) {
-    // Ongkir dari pemetaan ongkir_kecamatan (aktif) — 0 bila tidak ketemu.
-    const ongkirRows = await runQuery<RowDataPacket[]>(
-      conn,
-      `SELECT ongkir FROM ongkir_kecamatan WHERE kecamatan = ? AND is_active = 1 LIMIT 1`,
-      [r.pel_kecamatan ?? ""],
-    );
-    const ongkir = ongkirRows.length ? Number(ongkirRows[0].ongkir ?? 0) : 0;
-
-    const penerimaNama = (r.pel_nama ?? "").slice(0, 100);
-    const statusBayar = statusPembayaranAwal(r.metode_bayar);
-
-    // Balapan nomor (UNIQUE no_pengiriman) → coba lagi dengan nomor baru,
-    // maks 5 percobaan dengan backoff acak kecil (pola sama dgn fitur lain).
-    let inserted = false;
-    for (let attempt = 0; attempt < 5 && !inserted; attempt++) {
-      const no = await generateNoPengiriman(conn);
-      try {
-        const result = await runExec(
-          conn,
-          `INSERT INTO pengiriman
-             (no_pengiriman, pesanan_id, jadwal_kirim, estimasi_tiba, penerima_nama, penerima_telepon,
-              alamat, area, ongkir, status_pembayaran, catatan)
-           VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            no,
-            r.pesanan_id,
-            new Date(r.created_at),
-            penerimaNama,
-            r.pel_telepon,
-            r.pel_alamat,
-            r.pel_kecamatan,
-            ongkir,
-            statusBayar,
-            (r.catatan_pengiriman ?? "").slice(0, 500) || null,
-          ],
-        );
-        await runExec(
-          conn,
-          `INSERT INTO pengiriman_event (pengiriman_id, judul, deskripsi) VALUES (?, ?, ?)`,
-          [
-            result.insertId,
-            "Pesanan siap dikirim",
-            `Paket pesanan ${r.no_pesanan} untuk ${penerimaNama || "pelanggan"} telah diperiksa dan diserahkan ke area dispatch.`.slice(0, 255),
-          ],
-        );
-        dibuat++;
-        inserted = true;
-      } catch (e) {
-        // Deadlock antar INSERT paralel (ER_LOCK_DEADLOCK) → transaksi/statement
-        // dibatalkan MySQL, aman dicoba lagi dengan nomor & backoff baru.
-        if ((e as { code?: string }).code === "ER_LOCK_DEADLOCK") {
-          if (attempt < 4) await new Promise((res) => setTimeout(res, 25 + Math.floor(Math.random() * 75)));
-          continue;
-        }
-        // UNIQUE(pesanan_id): baris sudah dibuat request lain — idempoten, skip.
-        if (isDuplicateEntry(e)) {
-          const cek = await runQuery<RowDataPacket[]>(
-            conn,
-            `SELECT id FROM pengiriman WHERE pesanan_id = ? LIMIT 1`,
-            [r.pesanan_id],
-          );
-          if (cek.length) inserted = true; // sudah ada → tidak dihitung
-          if (attempt < 4) await new Promise((res) => setTimeout(res, 15 + Math.floor(Math.random() * 45)));
-          continue; // duplikat nomor → coba nomor berikutnya
-        }
-        throw e;
-      }
-    }
-  }
-  return dibuat;
-}
-
-// ---------------------------------------------------------------------------
 // List & get
 // ---------------------------------------------------------------------------
 
@@ -471,7 +377,6 @@ async function loadEvents(pengirimanIds: number[]): Promise<Map<number, Pengirim
  * terurut jadwal_kirim desc. Filter search/status/tanggal opsional (server).
  */
 export async function listPengiriman(params: PengirimanListParams = {}): Promise<PengirimanListResponse> {
-  await ensurePengirimanRows();
 
   const where: string[] = [];
   const args: unknown[] = [];
@@ -512,9 +417,8 @@ export async function listPengiriman(params: PengirimanListParams = {}): Promise
   };
 }
 
-/** Detail satu pengiriman (dengan lazy-backfill). */
+/** Detail satu pengiriman tanpa perubahan data. */
 export async function getPengirimanById(id: number): Promise<PengirimanDTO | null> {
-  await ensurePengirimanRows();
   const rows = await runQuery<PengirimanRow[]>(
     undefined,
     `${PENGIRIMAN_SELECT} WHERE d.id = ? LIMIT 1`,
@@ -535,7 +439,7 @@ export async function getPengirimanById(id: number): Promise<PengirimanDTO | nul
  * Jalankan aksi pengiriman:
  * - "kirim"        → pesanan.status_pengiriman='Diantar', dikirim_at=NOW()
  *                    + event "Pengiriman dimulai";
- * - "selesai"      → 'Selesai', selesai_at=NOW(), status_pembayaran → 'Lunas'
+ * - "selesai"      → 'Selesai', selesai_at=NOW(), hanya COD otomatis lunas
  *                    + event "Pengiriman terkirim";
  * - "alih-kurir"   → pesanan.kurir_id = kurirId (user kurir aktif)
  *                    + event "Kurir dialihkan" berisi alasan (≥ 10 karakter).
@@ -545,11 +449,39 @@ export async function updatePengiriman(
   id: number,
   input: UpdatePengirimanInput,
 ): Promise<PengirimanDTO | null> {
-  const rowId = await withTransaction<number | null>(async (conn) => {
+  const rowId = await prosesPengiriman({ id }, input);
+  return rowId == null ? null : getPengirimanById(rowId);
+}
+
+async function kurirAktif(conn: PoolConnection, id: number) {
+  const rows = await runQuery<RowDataPacket[]>(conn,
+    "SELECT full_name FROM users WHERE id = ? AND role = 'kurir' AND is_active = 1 LIMIT 1 LOCK IN SHARE MODE", [id]);
+  if (!rows[0]) throw new PengirimanActionError("Kurir pengganti tidak ditemukan atau tidak aktif.");
+  return String(rows[0].full_name);
+}
+
+export async function prosesPengiriman(
+  target: { id: number } | { noPesanan: string },
+  input: UpdatePengirimanInput,
+): Promise<number | null> {
+  return withTransaction(async (conn) => {
+    // Urutan kunci sama dengan angsuran dan retur.
+    const [orders] = await conn.query<RowDataPacket[]>(
+      `SELECT id, asal_pesanan, status FROM pesanan WHERE ${"id" in target
+        ? "id = (SELECT pesanan_id FROM pengiriman WHERE id = ?)"
+        : "no_pesanan = ?"} FOR UPDATE`,
+      ["id" in target ? target.id : target.noPesanan],
+    );
+    const order = orders[0];
+    if (!order) return null;
+    if (order.asal_pesanan !== "commerce") throw new PengirimanActionError("Pesanan bukan dari commerce.");
+    if (order.status === "Dikembalikan" || order.status === "Dibatalkan") {
+      throw new PengirimanActionError("Pesanan sudah dikembalikan atau dibatalkan.");
+    }
     const rows = await runQuery<PengirimanRow[]>(
       conn,
-      `${PENGIRIMAN_SELECT} WHERE d.id = ? FOR UPDATE`,
-      [id],
+      `${PENGIRIMAN_SELECT} WHERE d.pesanan_id = ? FOR UPDATE`,
+      [order.id],
     );
     const row = rows[0];
     if (!row) return null;
@@ -559,10 +491,15 @@ export async function updatePengiriman(
     if (!transisi.ok) throw new PengirimanActionError(transisi.message);
 
     if (input.aksi === "kirim") {
+      const kurirId = input.kurirId ?? row.kurir_id;
+      if (row.kurir_id != null && kurirId !== row.kurir_id) {
+        throw new PengirimanActionError("Gunakan alih kurir beserta alasan untuk mengganti kurir.");
+      }
+      const nama = kurirId == null ? "Kurir" : await kurirAktif(conn, kurirId);
       await runExec(
         conn,
-        `UPDATE pesanan SET status_pengiriman = 'Diantar', dikirim_at = NOW() WHERE id = ?`,
-        [row.pesanan_id],
+        `UPDATE pesanan SET kurir_id = ?, status_pengiriman = 'Diantar', dikirim_at = NOW() WHERE id = ?`,
+        [kurirId, row.pesanan_id],
       );
       await runExec(
         conn,
@@ -570,16 +507,16 @@ export async function updatePengiriman(
         [
           row.id,
           "Pengiriman dimulai",
-          `${row.kurir_full_name ?? "Kurir"} memulai perjalanan menuju penerima.`.slice(0, 255),
+          `${nama} memulai perjalanan menuju penerima.`.slice(0, 255),
         ],
       );
     } else if (input.aksi === "selesai") {
+      const statusBayar = statusPembayaranSetelahAksi(row.status_pembayaran, "selesai");
       await runExec(
         conn,
-        `UPDATE pesanan SET status_pengiriman = 'Selesai', selesai_at = NOW() WHERE id = ?`,
-        [row.pesanan_id],
+        `UPDATE pesanan SET status_pengiriman = 'Selesai', selesai_at = NOW(), status = ? WHERE id = ?`,
+        [statusBayar === "Lunas" ? "Selesai" : "Diproses", row.pesanan_id],
       );
-      const statusBayar = statusPembayaranSetelahAksi(row.status_pembayaran, "selesai");
       await runExec(
         conn,
         `UPDATE pengiriman SET status_pembayaran = ? WHERE id = ?`,
@@ -602,17 +539,7 @@ export async function updatePengiriman(
       if (!Number.isInteger(kurirId) || kurirId <= 0) {
         throw new PengirimanActionError("Kurir pengganti wajib dipilih.");
       }
-      // Validasi kurir = user aktif role kurir (definisi listKurir di pesanan-service).
-      const kurirRows = await runQuery<RowDataPacket[]>(
-        conn,
-        `SELECT id, full_name, phone FROM users
-         WHERE id = ? AND role = 'kurir' AND is_active = 1 LIMIT 1`,
-        [kurirId],
-      );
-      const kurirBaru = kurirRows[0] as { full_name: string } | undefined;
-      if (!kurirBaru) {
-        throw new PengirimanActionError("Kurir pengganti tidak ditemukan atau tidak aktif.");
-      }
+      const kurirBaru = await kurirAktif(conn, kurirId);
       await runExec(conn, `UPDATE pesanan SET kurir_id = ? WHERE id = ?`, [kurirId, row.pesanan_id]);
       await runExec(
         conn,
@@ -620,13 +547,10 @@ export async function updatePengiriman(
         [
           row.id,
           "Kurir dialihkan",
-          `${row.kurir_full_name ?? "Kurir belum ditugaskan"} dialihkan ke ${kurirBaru.full_name}. Alasan: ${alasan.alasan}`.slice(0, 255),
+          `${row.kurir_full_name ?? "Kurir belum ditugaskan"} dialihkan ke ${kurirBaru}. Alasan: ${alasan.alasan}`.slice(0, 255),
         ],
       );
     }
     return row.id;
   });
-
-  if (rowId == null) return null;
-  return getPengirimanById(rowId);
 }

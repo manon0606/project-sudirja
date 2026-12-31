@@ -9,6 +9,7 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    "coverage/**", // Laporan cakupan yang dihasilkan test runner.
     "out/**",
     "build/**",
     "next-env.d.ts",

@@ -1,17 +1,19 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
 import DatePicker from "./DatePicker";
 import { ApiClientError } from "@/lib/api-client";
 import {
-  bulkCreateUsers, createRole, createUser, deleteRole, deleteUser, downloadUsersCsv,
+  bulkCreateUsers, createRole, createUser, deleteRole, downloadUsersCsv,
   listRoles, listUsers, updateRole, updateUser,
 } from "@/lib/user-api";
 import {
   getKomisiSettings, listKomisiRekap, listKomisiTransaksi, updateKomisiSetting,
 } from "@/lib/komisi-api";
-import { parseCsv, statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
+import { parseCsv } from "@/lib/csv";
+import { statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
 import BulkUploadModal, { type BulkUploadOutcome } from "./BulkUploadModal";
 import type { CreateUserInput, RoleDTO, UserDTO } from "@/lib/user-types";
 import { FEATURE_CODES } from "@/lib/user-types";
@@ -296,17 +298,18 @@ function RoleSection() {
   const [editLabel, setEditLabel] = useState("");
   const [deletingRole, setDeletingRole] = useState<RoleDTO | null>(null);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
-      setRoles(await listRoles());
+      const roles = await listRoles();
+      if (signal.aborted) return;
+      setRoles(roles);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat daftar role.");
-    } finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, []));
 
   const handleCreate = async () => {
     setBusy(true);
@@ -689,7 +692,7 @@ function KomisiSection() {
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const pageSize = 10;
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [roles, setRoles] = useState<RoleDTO[]>([]);
@@ -708,31 +711,32 @@ function KomisiSection() {
   const [transaksiDateTo, setTransaksiDateTo] = useState("");
   const [transaksiStatus, setTransaksiStatus] = useState<"" | "terhitung" | "dibayar">("");
 
-  const loadSettings = useCallback(async () => {
+  const loadSettings = usePemuatan(useCallback(async (signal: AbortSignal) => {
     try {
       const [s, r] = await Promise.all([getKomisiSettings(), listRoles()]);
+      if (signal.aborted) return;
       setSettings(s);
       setRoles(r);
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat pengaturan komisi.");
     }
-  }, []);
+  }, []));
 
-  const loadRekap = useCallback(async () => {
+  usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const result = await listKomisiRekap({ page, pageSize, search, role: roleFilter });
+      if (signal.aborted) return;
       setRekap(result.items);
       setTotal(result.pagination.total);
       setTotalPages(result.pagination.totalPages);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat rekap komisi.");
-    } finally { setLoading(false); }
-  }, [page, pageSize, search, roleFilter]);
-
-  useEffect(() => { void loadSettings(); }, [loadSettings]);
-  useEffect(() => { void loadRekap(); }, [loadRekap]);
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, [page, pageSize, search, roleFilter]));
 
   const handleSaveSetting = async (role: string) => {
     const persen = Number(editPersen);
@@ -1289,7 +1293,7 @@ export default function User() {
   const [busy, setBusy] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const result = await listUsers({
@@ -1298,17 +1302,17 @@ export default function User() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection ?? undefined,
       });
+      if (signal.aborted) return;
       setItems(result.items);
+      setSelected(new Set());
       setTotal(result.pagination.total);
       setTotalPages(result.pagination.totalPages);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat data user.");
-    } finally { setLoading(false); }
-  }, [page, itemsPerPage, search, roleFilter, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { setSelected(new Set()); }, [items]);
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, [page, itemsPerPage, search, roleFilter, sortField, sortDirection]));
 
   // Muat daftar role untuk dropdown & filter.
   useEffect(() => {
@@ -1448,8 +1452,6 @@ export default function User() {
 
   const rangeStart = total === 0 ? 0 : (page - 1) * itemsPerPage + 1;
   const rangeEnd = Math.min(page * itemsPerPage, total);
-
-  const roleLabelOf = (role: string) => roles.find((r) => r.name === role)?.label ?? role;
 
   return (
     <div className="flex h-screen flex-col md:flex-row" style={{ backgroundColor: '#fcfaff' }}>

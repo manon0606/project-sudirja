@@ -1,17 +1,15 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Search, Calendar, ArrowUpDown, ArrowUp, ArrowDown,
   X, ChevronLeft, ChevronRight, CreditCard, CheckCircle,
   Plus, Printer, Download
 } from "lucide-react";
-import { format } from "date-fns";
-import { id } from "date-fns/locale";
 import { fmtWib } from "@/lib/date-utils";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
 import DatePicker from "./DatePicker";
-import { useUser } from "./useUser";
 import { ApiClientError } from "@/lib/api-client";
 import {
   listKredit,
@@ -24,17 +22,6 @@ import type { KreditDTO, KreditPembayaranDTO } from "@/lib/pesanan-types";
 
 function getPeriodBadge() {
   return { bg: "#fce7f3", text: "#9d174d" };
-}
-
-function getStatusBadge(status: string) {
-  switch (status) {
-    case "Selesai":             return { bg: "#dcfce7", text: "#166534" };
-    case "Aktif":               return { bg: "#e0f2fe", text: "#0369a1" };
-    case "Diproses":            return { bg: "#dbeafe", text: "#1e40af" };
-    case "Menunggu Pembayaran": return { bg: "#fef9c3", text: "#854d0e" };
-    case "Menunggu Konfirmasi": return { bg: "#ffedd5", text: "#9a3412" };
-    default:                    return { bg: "#f3f4f6", text: "#374151" };
-  }
 }
 
 type SortField = "no_pesanan" | "created_at" | "kasir_nama" | "total" | "totalDibayar";
@@ -63,7 +50,6 @@ function useOutsideClickClose(
 // Main Page
 
 export default function PesananKredit() {
-  const user = useUser();
 
   // Data dari API
   const [orders, setOrders] = useState<KreditDTO[]>([]);
@@ -96,7 +82,7 @@ export default function PesananKredit() {
     return () => clearTimeout(timer);
   }, [searchId]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -109,18 +95,16 @@ export default function PesananKredit() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDir === "desc" ? "desc" : "asc",
       });
+      if (signal.aborted) return;
       setOrders(result.items);
       setPagination(prev => ({ ...prev, total: result.pagination.total, totalPages: result.pagination.totalPages }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : "Gagal memuat data kredit.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, dateFrom, dateTo, sortField, sortDir, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, dateFrom, dateTo, sortField, sortDir, pagination.page, pagination.pageSize]));
 
   const hasActiveFilters = searchId || dateFrom || dateTo;
   const clearFilters = () => { setSearchId(""); setDateFrom(""); setDateTo(""); setPagination(prev => ({ ...prev, page: 1 })); };
@@ -159,7 +143,6 @@ export default function PesananKredit() {
   const totalPages = pagination.totalPages;
   const sorted = sourceList;
   const paginated = sorted;
-  const startIndex = (currentPage - 1) * itemsPerPage;
 
   const setCurrentPage = (updater: number | ((p: number) => number)) => {
     setPagination(prev => {
@@ -282,7 +265,7 @@ export default function PesananKredit() {
                 value={searchId}
                 onChange={e => { setSearchId(e.target.value); setCurrentPage(1); }}
                 className="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               />
             </div>
             <button
@@ -322,7 +305,7 @@ export default function PesananKredit() {
                     setCurrentPage(1);
                   }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
               </div>
               <div className="w-full sm:w-auto sm:flex-1">
@@ -334,7 +317,7 @@ export default function PesananKredit() {
                     setCurrentPage(1);
                   }}
                   className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
               </div>
             </div>
@@ -507,7 +490,6 @@ export default function PesananKredit() {
         <CreditDetailModal
           order={selectedOrder}
           onClose={() => setSelectedOrder(null)}
-          currentUser={user?.fullName || user?.username || "Admin"}
           onPaymentRecorded={async () => {
             // Refresh grid + perbarui data modal (riwayat pembayaran) dari server.
             await load();
@@ -528,11 +510,10 @@ interface CreditDetailModalProps {
   order: KreditDTO;
   onClose: () => void;
   onAddPayment?: (amount: number, catatan?: string) => void;
-  currentUser: string;
   onPaymentRecorded: () => void;
 }
 
-function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: CreditDetailModalProps) {
+function CreditDetailModal({ order, onClose, onPaymentRecorded }: CreditDetailModalProps) {
   const [inputAmount, setInputAmount] = useState("");
   const [catatan, setCatatan] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -541,7 +522,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
   const paid = order.totalDibayar;
   const sisa = order.sisa;
   const isLunas = order.isLunas;
-  const pct = Math.min(100, Math.round((paid / order.total) * 100));
+  const pct = order.total === 0 ? 100 : Math.min(100, Math.round((paid / order.total) * 100));
   const period = order.periodeKredit || order.metodeBayar.replace(/^Kredit\s*.\s*/, "");
 
   const numInput = parseFloat(inputAmount.replace(/\D/g, "")) || 0;
@@ -563,8 +544,13 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
     }
   };
 
-  // Running cumulative for history table
-  let cumulative = 0;
+  const riwayat = order.pembayaran.reduce<Array<{ pembayaran: KreditPembayaranDTO; cumulative: number }>>(
+    (rows, pembayaran) => {
+      const sebelumnya = rows.at(-1)?.cumulative ?? 0;
+      rows.push({ pembayaran, cumulative: sebelumnya + pembayaran.jumlah });
+      return rows;
+    }, [],
+  );
 
   return (
     <Modal onClose={onClose} className="bg-white rounded-2xl shadow-2xl w-full mx-4 overflow-hidden flex flex-col sm:flex-row relative max-w-[900px] max-h-[90vh]">
@@ -737,7 +723,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                       }}
                       placeholder="0"
                       className="w-full pl-9 pr-3 py-2.5 rounded-lg border focus:outline-none focus:ring-2 text-sm"
-                      style={{ color: '#1a0408', borderColor: '#d1d5db', '--tw-ring-color': '#27b446' } as any}
+                      style={{ color: '#1a0408', borderColor: '#d1d5db', '--tw-ring-color': '#27b446' }}
                     />
                   </div>
                   <button
@@ -753,7 +739,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                   onChange={e => setCatatan(e.target.value)}
                   placeholder="Catatan (opsional)"
                   className="w-full px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 text-sm"
-                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                  style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                 />
                 <button
                   onClick={() => void handleSubmit()}
@@ -798,8 +784,7 @@ function CreditDetailModal({ order, onClose, currentUser, onPaymentRecorded }: C
                       </tr>
                     </thead>
                     <tbody>
-                      {order.pembayaran.map((p: KreditPembayaranDTO, i) => {
-                        cumulative += p.jumlah;
+                      {riwayat.map(({ pembayaran: p, cumulative }) => {
                         return (
                           <tr key={p.id} className="border-t border-gray-100">
                             <td className="px-3 py-2 text-xs" style={{ color: '#1a0408' }}>

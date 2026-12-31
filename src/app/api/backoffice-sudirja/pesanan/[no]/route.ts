@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin, isPosRequest, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
+import { ok, fail, tolakTanpaIzinAtauPosKey, tolakTanpaIzin } from "@/lib/api-helpers";
 import { getPesananByNo, updatePengirimanPesanan } from "@/lib/pesanan-service";
+import { PengirimanActionError } from "@/lib/pengiriman-service";
 import type { StatusPengiriman } from "@/lib/pesanan-types";
 
 type Ctx = { params: Promise<{ no: string }> };
@@ -9,13 +10,11 @@ const VALID_STATUS_PENGIRIMAN: StatusPengiriman[] = ["Menunggu Kurir", "Diantar"
 
 /** GET /pesanan/[no] — detail pesanan + items. */
 export async function GET(_request: NextRequest, ctx: Ctx) {
-  const admin = await requireAdmin();
-  if (!admin && !(await isPosRequest())) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
   const tolakNo = await tolakTanpaIzinAtauPosKey(_request, ["pesanan","commerce"]);
   if (tolakNo) return tolakNo;
   const { no } = await ctx.params;
   try {
-    const pesanan = await getPesananByNo(no);
+    const pesanan = await getPesananByNo(no, _request.nextUrl.searchParams.get("retur") === "1");
     if (!pesanan) return fail(404, "NOT_FOUND", `Pesanan ${no} tidak ditemukan.`);
     return ok(pesanan);
   } catch (error) {
@@ -31,8 +30,6 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
 export async function PATCH(request: NextRequest, ctx: Ctx) {
   const tolak = await tolakTanpaIzin(["pesanan","commerce"]);
   if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
   const { no } = await ctx.params;
   let body: unknown;
   try {
@@ -66,9 +63,7 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
     if (!updated) return fail(404, "NOT_FOUND", `Pesanan ${no} tidak ditemukan.`);
     return ok(updated);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "";
-    if (msg === "NOT_COMMERCE") return fail(422, "VALIDATION_ERROR", "Pesanan bukan dari commerce.");
-    if (msg === "INVALID_KURIR") return fail(422, "VALIDATION_ERROR", "Kurir tidak valid atau bukan role kurir.");
+    if (error instanceof PengirimanActionError) return fail(422, "VALIDATION_ERROR", error.message);
     console.error("[pesanan/update-pengiriman] error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");
   }

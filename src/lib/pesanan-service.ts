@@ -1,6 +1,10 @@
 import "server-only";
+import { mutasiStok } from "@/lib/mutasi-stok";
+import { nomorDokumen } from "@/lib/nomor-dokumen";
 
-import { query, execute, withTransaction } from "@/lib/db";
+import { buatPengirimanTx, PengirimanActionError, prosesPengiriman } from "@/lib/pengiriman-service";
+import { hitungRetur, type RiwayatRetur } from "@/lib/retur-calculation";
+import { getPool, query, execute, withTransaction } from "@/lib/db";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type {
   AddKreditPembayaranInput,
@@ -18,6 +22,7 @@ import type {
   ReturItemDTO,
   StatusPengiriman,
 } from "@/lib/pesanan-types";
+import { alokasikanStok, alokasiRetur, StokPesananError } from "@/lib/penjualan-stok";
 import { validatePromoVoucher } from "@/lib/promo-service";
 import { catatKomisiPesanan } from "@/lib/komisi-service";
 import { getUserByUsername } from "@/lib/user-service";
@@ -149,6 +154,7 @@ export function toPesananItemDTO(row: {
   produk_id: number | null;
   produk_satuan_id?: number | null;
   satuan_nama?: string | null;
+  alokasi_stok?: string | null;
   nama_produk: string;
   qty: number;
   harga: number | string;
@@ -159,6 +165,8 @@ export function toPesananItemDTO(row: {
     produkId: row.produk_id,
     produkSatuanId: row.produk_satuan_id ?? null,
     satuanNama: row.satuan_nama ?? null,
+    selisihStok: row.alokasi_stok == null ? 0 : row.qty -
+      (JSON.parse(row.alokasi_stok) as { qty: number }[]).reduce((sum, part) => sum + part.qty, 0),
     namaProduk: row.nama_produk,
     qty: row.qty,
     harga: Number(row.harga),
@@ -319,7 +327,7 @@ export async function listPesanan(
   const ids = rows.map((r) => r.id);
   const itemResult = await query<RowDataPacket[]>(
     `SELECT pi.id, pi.pesanan_id, pi.produk_id, pi.produk_satuan_id, s.nama AS satuan_nama,
-            pi.nama_produk, pi.qty, pi.harga, pi.subtotal
+            pi.nama_produk, pi.qty, pi.harga, pi.subtotal, pi.alokasi_stok
      FROM pesanan_item pi
      LEFT JOIN produk_satuan ps ON ps.id = pi.produk_satuan_id
      LEFT JOIN satuan s ON s.id = ps.satuan_id
@@ -343,20 +351,22 @@ export async function listPesanan(
 // Get single pesanan (detail + items)
 // ---------------------------------------------------------------------------
 
-export async function getPesananByNo(noPesanan: string): Promise<PesananDTO | null> {
+export async function getPesananByNo(noPesanan: string, untukRetur = false): Promise<PesananDTO | null> {
   const { rows } = await query<PesananRow[]>(`${PESANAN_SELECT} WHERE p.no_pesanan = ? LIMIT 1`, [noPesanan]);
   const row = rows[0];
   if (!row) return null;
   const { rows: itemRows } = await query<RowDataPacket[]>(
     `SELECT pi.id, pi.produk_id, pi.produk_satuan_id, s.nama AS satuan_nama,
-            pi.nama_produk, pi.qty, pi.harga, pi.subtotal
+            pi.nama_produk, pi.qty, pi.harga, pi.subtotal, pi.alokasi_stok
      FROM pesanan_item pi
      LEFT JOIN produk_satuan ps ON ps.id = pi.produk_satuan_id
      LEFT JOIN satuan s ON s.id = ps.satuan_id
      WHERE pi.pesanan_id = ? ORDER BY pi.id ASC`,
     [row.id],
   );
-  return toPesananDTO(row, (itemRows as RowDataPacket[]).map((r) => toPesananItemDTO(r as never)));
+  const dto = toPesananDTO(row, itemRows.map((r) => toPesananItemDTO(r as never)));
+  if (untukRetur) dto.riwayatRetur = await bacaRiwayat(getPool(), row, itemRows as ItemAsli[]);
+  return dto;
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +394,7 @@ async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 5): 
     try {
       return await aksi();
     } catch (e) {
-      if (!isDuplikat(e)) throw e;
+      if (!isDuplikat(e) && (e as { code?: string })?.code !== "ER_LOCK_DEADLOCK") throw e;
       terakhir = e;
       if (percobaan < maksPercobaan - 1) {
         await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 45)));
@@ -400,34 +410,12 @@ async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 5): 
  * dibaca pada koneksi transaksi yang sama sehingga atomik dengan INSERT-nya.
  */
 export async function generateNoPesanan(conn?: PoolConnection): Promise<string> {
-  const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const prefix = `ORD-${ymd}-`;
-  // SUBSTRING(no_pesanan, prefix.length + 1) → bagian "001" di belakang strip.
-  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_pesanan, ${prefix.length + 1}) AS UNSIGNED)), 0) + 1 AS next
-               FROM pesanan WHERE no_pesanan LIKE ?`;
-  if (conn) {
-    // FOR UPDATE: current read + kunci rentang — penomoran paralel terserialisasi.
-    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`, [`${prefix}%`]);
-    return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
-  }
-  const { rows } = await query<RowDataPacket[]>(sql, [`${prefix}%`]);
-  return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  return nomorDokumen("ORD", conn);
 }
 
 /** Nomor retur `RTR-YYYYMMDD-NNN` — MAX(suffix)+1 per hari (lihat generateNoPesanan). */
 export async function generateNoRetur(conn?: PoolConnection): Promise<string> {
-  const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const prefix = `RTR-${ymd}-`;
-  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_retur, ${prefix.length + 1}) AS UNSIGNED)), 0) + 1 AS next
-               FROM retur_pesanan WHERE no_retur LIKE ?`;
-  if (conn) {
-    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`, [`${prefix}%`]);
-    return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
-  }
-  const { rows } = await query<RowDataPacket[]>(sql, [`${prefix}%`]);
-  return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  return nomorDokumen("RTR", conn);
 }
 
 // ---------------------------------------------------------------------------
@@ -488,7 +476,19 @@ export interface CreatePesananTxResult {
 export async function createPesananTx(
   input: CreatePesananInput,
   kasir: { nama: string; username: string },
+  sumber: "langsung" | "sinkron" = "langsung",
+  kodeShift: string | null = null,
 ): Promise<CreatePesananTxResult | null> {
+  if (!Array.isArray(input.items) || !input.items.length) throw new StokPesananError("Item pesanan wajib diisi.");
+  // Harga POS dapat berupa string desimal.
+  const items = input.items.map((it) => {
+    const harga = angkaDari(it.harga);
+    const qty = angkaDari(it.qty);
+    if (qty == null || harga == null || harga < 0 || !Number.isSafeInteger(qty) || qty < 1 || !it.namaProduk?.trim()) {
+      throw new StokPesananError("Jumlah, harga, atau nama item tidak valid.");
+    }
+    return { ...it, qty, harga };
+  });
   // Validasi & perhitungan dilakukan SEBELUM transaksi: query read-only tidak
   // menahan koneksi transaksi (penyebab pool habis pada create paralel) dan
   // transaksi menjadi sesingkat mungkin — hanya berisi tulis di koneksinya.
@@ -501,7 +501,7 @@ export async function createPesananTx(
   // Items adalah sumber kebenaran subtotal. Bila POS mengirim `subtotal`
   // sendiri, nilai itu hanya untuk validasi silang — selisih dicatat tetapi
   // TIDAK menggagalkan transaksi (offline-first).
-  const subtotalItems = input.items.reduce((sum, it) => sum + it.harga * it.qty, 0);
+  const subtotalItems = items.reduce((sum, it) => sum + it.harga * it.qty, 0);
   const subtotalPos = angkaDari(input.subtotal);
   if (subtotalPos != null && Math.abs(subtotalPos - subtotalItems) > 0.01) {
     console.warn(`[pesanan] subtotal POS (${subtotalPos}) ≠ Σ items (${subtotalItems}) — memakai hitungan items.`);
@@ -639,8 +639,8 @@ export async function createPesananTx(
       `INSERT INTO pesanan
         (no_pesanan, asal_pesanan, pelanggan_id, kasir_nama, kasir_username, status, metode_bayar, periode_kredit,
          voucher, diskon_persen, subtotal, diskon_amount, total, uang_diterima, kembalian, catatan,
-         cash_in, cash_out, status_pengiriman, catatan_pengiriman, bayar_tunai, bayar_qris, local_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         cash_in, cash_out, status_pengiriman, catatan_pengiriman, bayar_tunai, bayar_qris, local_id, kode_shift)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         generated,
         asal,
@@ -664,7 +664,7 @@ export async function createPesananTx(
         null,
         bayarTunai,
         bayarQris,
-        localId,
+        localId, kodeShift,
       ],
     );
 
@@ -676,6 +676,13 @@ export async function createPesananTx(
     // Tandai voucher terpakai (kuota berkurang 1).
     if (promoId != null) {
       await conn.query(`UPDATE promo SET jumlah_digunakan = jumlah_digunakan + 1 WHERE id = ?`, [promoId]);
+    } else if (sumber === "sinkron" && voucherKode && diskonAmount > 0) {
+      // Diskon sudah diberikan saat offline. Catat pemakaian hanya pada
+      // INSERT baru, tanpa menolak transaksi bila promo kini berakhir.
+      await conn.query(
+        "UPDATE promo SET jumlah_digunakan = jumlah_digunakan + 1 WHERE kode = ?",
+        [voucherKode],
+      );
     }
 
     // Komisi: jika kasir yang login punya akun user operasional (username sama),
@@ -689,65 +696,19 @@ export async function createPesananTx(
       });
     }
 
-    // Hanya simpan produk_id yang benar-benar ada (FK di pesanan_item);
-    // id yang tidak valid / tidak dikenal disimpan sebagai NULL agar tidak
-    // memicu foreign key violation, nama produk tetap tersimpan.
-    const produkIds = [...new Set(
-      input.items
-        .map((it) => it.produkId)
-        .filter((id): id is number => typeof id === "number" && id > 0),
-    )];
-    const validIds = new Set<number>();
-    if (produkIds.length > 0) {
-      const [validRows] = await conn.query<RowDataPacket[]>(
-        `SELECT id FROM produk WHERE id IN (${produkIds.map(() => "?").join(",")})`,
-        produkIds,
-      );
-      for (const r of validRows as Array<{ id: number }>) validIds.add(r.id);
-    }
-
-    for (const it of input.items) {
-      const produkId = typeof it.produkId === "number" && validIds.has(it.produkId) ? it.produkId : null;
-      // Satuan yg dipilih di form pesanan (produk_satuan_id) — dipakai utk
-      // mengurangi stok dari satuan yg benar & mencatat nama satuan snapshot.
-      let produkSatuanId: number | null = null;
-      let satuanNama: string | null = null;
-      const rawPsId = it.produkSatuanId;
-      if (rawPsId && Number.isInteger(Number(rawPsId)) && Number(rawPsId) > 0) {
-        const psIdNum = Number(rawPsId);
-        // Pastikan satuan milik produk ini (bila produkId diketahui).
-        const psWhere = produkId != null ? "ps.id = ? AND ps.produk_id = ?" : "ps.id = ?";
-        const psArgs = produkId != null ? [psIdNum, produkId] : [psIdNum];
-        const [psRows] = await conn.query<RowDataPacket[]>(
-          `SELECT ps.id, s.nama AS satuan_nama FROM produk_satuan ps JOIN satuan s ON s.id = ps.satuan_id WHERE ${psWhere} LIMIT 1`,
-          psArgs,
-        );
-        const ps = psRows[0] as { id: number; satuan_nama: string } | undefined;
-        if (ps) {
-          produkSatuanId = ps.id;
-          satuanNama = ps.satuan_nama;
-        }
-      }
+    for (const it of items) {
+      const { produkId, produkSatuanId, alokasi } = await alokasikanStok(conn, it, generated, sumber === "sinkron");
       await conn.query(
-        `INSERT INTO pesanan_item (pesanan_id, produk_id, produk_satuan_id, nama_produk, qty, harga, subtotal)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [result.insertId, produkId, produkSatuanId, it.namaProduk, it.qty, it.harga, it.harga * it.qty],
+        `INSERT INTO pesanan_item (pesanan_id, produk_id, produk_satuan_id, nama_produk, qty, harga, subtotal, alokasi_stok)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [result.insertId, produkId, produkSatuanId, it.namaProduk, it.qty, it.harga, it.harga * it.qty, JSON.stringify(alokasi)],
       );
-
-      // Kurangi stok dari satuan terpilih (bila ada & produk dikenal).
-      if (produkSatuanId != null) {
-        await mutasiStokPesanan(conn, produkSatuanId, it.qty, `${generated} — jual ${it.namaProduk} (${satuanNama ?? ""})`);
-      } else if (produkId != null) {
-        // Fallback legacy (tanpa satuan): kurangi dari satuan stok > 0 (FIFO per satuan).
-        await kurangiStokProdukOtomatis(conn, produkId, it.qty, `${generated} — jual ${it.namaProduk}`);
-      }
-
-      // Catat qty terjual ke konsinyasi AKTIF utk produk ini (first-in) bila ada.
       if (produkId != null) {
-        await catatTerjualKonsinyasi(conn, produkId, produkSatuanId, it.qty, generated);
+        await catatTerjualKonsinyasi(conn, produkId, produkSatuanId, it.qty);
       }
     }
 
+    if (isCommerce) await buatPengirimanTx(conn, result.insertId);
     return { noPesanan: generated, id: result.insertId, duplicate: false };
   }));
   if (!hasil) return null;
@@ -757,48 +718,8 @@ export async function createPesananTx(
   return dto ? { pesanan: dto, duplicate: hasil.duplicate } : null;
 }
 
-/** Kurangi qty stok satuan (pastikan tidak negatif) + catat history. */
-async function mutasiStokPesanan(conn: PoolConnection, produkSatuanId: number, qty: number, catatan: string): Promise<void> {
-  if (qty <= 0) return;
-  const [stokRows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, qty FROM stok WHERE produk_satuan_id = ? LIMIT 1`,
-    [produkSatuanId],
-  );
-  let stok = stokRows[0] as { id: number; qty: number } | undefined;
-  if (!stok) return; // tak ada stok utk satuan ini → biarkan (pesanan tetap jalan)
-  const delta = -Math.min(qty, stok.qty);
-  if (delta === 0) return;
-  const qtyBaru = stok.qty + delta;
-  await conn.query(`UPDATE stok SET qty = ? WHERE id = ?`, [qtyBaru, stok.id]);
-  await conn.query(
-    `INSERT INTO stok_history (stok_id, tipe, qty_delta, qty_sebelum, qty_sesudah, catatan)
-     VALUES (?, 'out', ?, ?, ?, ?)`,
-    [stok.id, delta, stok.qty, qtyBaru, catatan.slice(0, 255)],
-  );
-}
-
-/** Legacy tanpa satuan: kurangi dari satuan2 produk yg punya stok (FIFO by harga). */
-async function kurangiStokProdukOtomatis(conn: PoolConnection, produkId: number, qty: number, catatan: string): Promise<void> {
-  const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT ps.id, COALESCE(st.qty, 0) AS qty
-     FROM produk_satuan ps
-     LEFT JOIN stok st ON st.produk_satuan_id = ps.id
-     WHERE ps.produk_id = ? ORDER BY ps.harga ASC, ps.id ASC`,
-    [produkId],
-  );
-  let sisa = qty;
-  for (const r of rows as Array<{ id: number; qty: number }>) {
-    if (sisa <= 0) break;
-    const ambil = Math.min(sisa, r.qty);
-    if (ambil > 0) {
-      await mutasiStokPesanan(conn, r.id, ambil, catatan);
-      sisa -= ambil;
-    }
-  }
-}
-
 /** Catat qty terjual ke konsinyasi aktif (first-in) utk produk & satuan tsb. */
-async function catatTerjualKonsinyasi(conn: PoolConnection, produkId: number, produkSatuanId: number | null, qty: number, noPesanan: string): Promise<void> {
+async function catatTerjualKonsinyasi(conn: PoolConnection, produkId: number, produkSatuanId: number | null, qty: number): Promise<void> {
   if (qty <= 0) return;
   // Konsinyasi aktif yg itemnya memuat produk ini (dan satuan cocok bila ada).
   const [rows] = await conn.query<RowDataPacket[]>(
@@ -807,7 +728,7 @@ async function catatTerjualKonsinyasi(conn: PoolConnection, produkId: number, pr
      JOIN konsinyasi k ON k.id = ki.konsinyasi_id AND k.status = 'aktif'
      WHERE ki.produk_id = ?
        AND (ki.produk_satuan_id = ? OR (? IS NULL AND ki.produk_satuan_id IS NULL))
-     ORDER BY k.tanggal ASC, k.id ASC`,
+     ORDER BY k.tanggal ASC, k.id ASC FOR UPDATE`,
     [produkId, produkSatuanId, produkSatuanId],
   );
   let sisa = qty;
@@ -842,69 +763,96 @@ export class ReturError extends Error {
   }
 }
 
-/**
- * Validasi item retur terhadap pesanan asli — menutup dua lubang yang membuat
- * laporan keuangan tidak valid: (1) qty retur melebihi qty yang dibeli, dan
- * (2) harga retur digelembungkan melebihi harga pesanan. Item yang tidak ada di
- * pesanan juga ditolak. Menghitung juga retur sebelumnya dan item ganda dalam
- * satu request, sehingga total retur per item tidak pernah melebihi pembelian.
- */
-async function validasiItemRetur(
-  conn: PoolConnection,
-  pesananId: number,
-  items: CreateReturInput["items"],
-): Promise<void> {
-  const [itemRows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, nama_produk, qty, harga FROM pesanan_item WHERE pesanan_id = ?`,
-    [pesananId],
-  );
-  const pesananItems = itemRows as Array<{ id: number; nama_produk: string; qty: number; harga: string | number }>;
-  const [returRows] = await conn.query<RowDataPacket[]>(
-    `SELECT ri.pesanan_item_id, ri.nama_produk, ri.qty
-     FROM retur_item ri JOIN retur_pesanan rp ON rp.id = ri.retur_id
-     WHERE rp.pesanan_id = ?`,
-    [pesananId],
-  );
-  const sudahById = new Map<number, number>();
-  const sudahByNama = new Map<string, number>();
-  for (const r of returRows as Array<{ pesanan_item_id: number | null; nama_produk: string; qty: string | number }>) {
-    const qty = Number(r.qty);
-    const nama = (r.nama_produk ?? "").trim().toLowerCase();
-    if (r.pesanan_item_id) sudahById.set(r.pesanan_item_id, (sudahById.get(r.pesanan_item_id) ?? 0) + qty);
-    if (nama) sudahByNama.set(nama, (sudahByNama.get(nama) ?? 0) + qty);
-  }
-  // Pemakaian dalam request yang sama (item ganda untuk produk sama).
-  const dipakaiById = new Map<number, number>();
-  const dipakaiByNama = new Map<string, number>();
+interface ItemAsli extends RowDataPacket {
+  id: number;
+  nama_produk: string;
+  harga: string | number;
+  qty: number;
+  produk_id: number | null;
+  produk_satuan_id: number | null;
+  alokasi_stok: string | null;
+}
 
-  items.forEach((it, index) => {
+function cocokkanItem(items: ItemAsli[], id: number | null | undefined, nama: string, harga: number) {
+  if (id != null) return items.find((i) => i.id === Number(id));
+  const calon = items.filter((i) => i.nama_produk.trim().toLowerCase() === nama.trim().toLowerCase());
+  if (calon.length === 1) return calon[0];
+  const tepat = calon.filter((i) => Number(i.harga) === harga);
+  if (tepat.length === 1) return tepat[0];
+  if (calon.length) throw new ReturError("Item ambigu. Pilih satuan melalui ID item pesanan.");
+}
+
+async function bacaRiwayat(
+  conn: PoolConnection | ReturnType<typeof getPool>, order: RowDataPacket | PesananRow, items: ItemAsli[],
+): Promise<RiwayatRetur> {
+  const [rows] = await conn.query<RowDataPacket[]>(
+    `SELECT ri.pesanan_item_id, ri.nama_produk, ri.harga, ri.qty, ri.subtotal
+     FROM retur_item ri JOIN retur_pesanan rp ON rp.id = ri.retur_id WHERE rp.pesanan_id = ?`, [order.id],
+  );
+  const qty: Record<number, number> = {};
+  let nilai = 0;
+  for (const r of rows) {
+    const item = cocokkanItem(items, r.pesanan_item_id, r.nama_produk, Number(r.harga));
+    if (!item) throw new ReturError("Riwayat retur tidak cocok dengan pesanan.");
+    qty[item.id] = (qty[item.id] ?? 0) + Number(r.qty);
+    nilai += Number(r.subtotal);
+  }
+  const [[saldo]] = await conn.query<RowDataPacket[]>(
+    `SELECT (SELECT SUM(total_refund) FROM retur_pesanan WHERE pesanan_id = ?) AS refund,
+            (SELECT SUM(jumlah) FROM kredit_pembayaran WHERE pesanan_id = ?) AS cicilan`,
+    [order.id, order.id],
+  );
+  const gabungan = order.bayar_tunai != null || order.bayar_qris != null
+    ? Number(order.bayar_tunai) + Number(order.bayar_qris) : null;
+  const tunai = metodeBayarTunai(order.metode_bayar) ? Number(order.uang_diterima) : 0;
+  // Transaksi lama tanpa rincian pembayaran dicatat lunas sebesar total.
+  const terbayar = order.metode_bayar.toLowerCase().startsWith("kredit")
+    ? Number(saldo.cicilan) : Math.min(Number(order.total), gabungan ?? (tunai || Number(order.total)));
+  return { qty, nilai, terbayar: Math.max(0, terbayar), refund: Number(saldo.refund) };
+}
+
+async function validasiItemRetur(conn: PoolConnection, order: RowDataPacket, input: CreateReturInput) {
+  if (!Array.isArray(input.items) || !input.items.length) throw new ReturError("Item retur wajib diisi.");
+  const [items] = await conn.query<ItemAsli[]>(
+    `SELECT id, nama_produk, qty, harga, produk_id, produk_satuan_id, alokasi_stok
+     FROM pesanan_item WHERE pesanan_id = ? ORDER BY id`, [order.id],
+  );
+  const riwayat = await bacaRiwayat(conn, order, items);
+  const jumlahSebelumnya = Object.values(riwayat.qty).reduce((sum, qty) => sum + qty, 0);
+  if (input.qtyReturSebelumnya !== undefined && input.qtyReturSebelumnya !== jumlahSebelumnya) {
+    throw new ReturError("Riwayat retur berubah. Tutup formulir dan buka ulang pesanan.");
+  }
+  const terpakai = { ...riwayat.qty };
+  const pilihan = input.items.map((it, index) => {
     const label = `items[${index}]`;
-    const nama = (it.namaProduk ?? "").trim().toLowerCase();
-    const cocok =
-      (it.pesananItemId != null ? pesananItems.find((p) => p.id === it.pesananItemId) : undefined) ??
-      pesananItems.find((p) => p.nama_produk.trim().toLowerCase() === nama);
-    if (!cocok) {
-      throw new ReturError("Item retur tidak sesuai dengan pesanan.", { [label]: "Item tidak ditemukan pada pesanan." });
+    const harga = angkaDari(it?.harga);
+    const qty = angkaDari(it?.qty);
+    if (!qty || !Number.isSafeInteger(qty) || qty < 1 || harga == null || harga < 0) {
+      throw new ReturError("Harga atau jumlah retur tidak valid.");
     }
-    const kembali = Math.max(sudahById.get(cocok.id) ?? 0, sudahByNama.get(nama) ?? 0);
-    const dipakai = Math.max(dipakaiById.get(cocok.id) ?? 0, dipakaiByNama.get(nama) ?? 0);
-    const sisa = Number(cocok.qty) - kembali - dipakai;
-    if (it.qty > sisa) {
+    const pi = cocokkanItem(items, it.pesananItemId, it.namaProduk ?? "", harga);
+    if (!pi) throw new ReturError("Item retur tidak sesuai dengan pesanan.", { [label]: "Item tidak ditemukan pada pesanan." });
+    const sudah = terpakai[pi.id] ?? 0;
+    const sisa = pi.qty - sudah;
+    if (qty > sisa) {
       throw new ReturError("Qty retur melebihi jumlah pada pesanan.", { [label]: `Maksimal ${Math.max(0, sisa)}.` });
     }
-    const hargaAsli = Number(cocok.harga);
-    if (it.harga > hargaAsli) {
-      throw new ReturError("Harga retur melebihi harga pada pesanan.", { [label]: `Maksimal ${hargaAsli}.` });
+    if (harga > Number(pi.harga)) {
+      throw new ReturError("Harga retur melebihi harga pada pesanan.", { [label]: `Maksimal ${Number(pi.harga)}.` });
     }
-    dipakaiById.set(cocok.id, (dipakaiById.get(cocok.id) ?? 0) + it.qty);
-    dipakaiByNama.set(nama, (dipakaiByNama.get(nama) ?? 0) + it.qty);
+    terpakai[pi.id] = sudah + qty;
+    return { id: pi.id, pi, sudah, qty };
   });
+  const asli = items.map((i) => ({ id: i.id, qty: i.qty, harga: Number(i.harga) }));
+  return { pilihan, ...hitungRetur(Number(order.total), asli, riwayat, pilihan) };
 }
 
 export async function createReturTx(
   noPesanan: string,
   input: CreateReturInput,
   pencatat?: ReturPencatat,
+  kodeShift: string | null = null,
+  terjadiAt: Date | null = null,
 ): Promise<{ retur: ReturDTO; created: boolean } | null> {
   // Retry seluruh transaksi bila tabrakan nomor retur (ER_DUP_ENTRY) — nomor
   // auto-generated baru digenerate tiap percobaan; bila noRetur dari POS yang
@@ -914,7 +862,7 @@ export async function createReturTx(
       // FOR UPDATE: dua retur bersamaan atas pesanan yang sama diserialisasi
       // di baris pesanan ini, sehingga validasi qty di bawah tidak bisa
       // dilewati oleh request paralel.
-      `SELECT id FROM pesanan WHERE no_pesanan = ? LIMIT 1 FOR UPDATE`,
+      `SELECT id, asal_pesanan, status_pengiriman, total, metode_bayar, uang_diterima, bayar_tunai, bayar_qris, status FROM pesanan WHERE no_pesanan = ? LIMIT 1 FOR UPDATE`,
       [noPesanan],
     );
     const pesananId = (pesananRows as Array<{ id: number }>)[0]?.id;
@@ -926,61 +874,62 @@ export async function createReturTx(
     // Idempotensi push offline: `noRetur` yang sudah tercatat tidak boleh
     // membuat retur / mengembalikan stok dua kali.
     const [dupRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id FROM retur_pesanan WHERE no_retur = ? LIMIT 1`,
+      `SELECT id, pesanan_id FROM retur_pesanan WHERE no_retur = ? LIMIT 1`,
       [noRetur],
     );
     if ((dupRows as RowDataPacket[]).length > 0) {
+      if (dupRows[0].pesanan_id !== pesananId) throw new ReturError("Nomor retur sudah dipakai pesanan lain.");
       const sudah = await bacaReturByNo(conn, noRetur, pencatat);
       return sudah ? { retur: sudah, created: false } : null;
     }
 
-    // Validasi bisnis: qty retur ≤ sisa qty pesanan, harga retur ≤ harga pesanan,
-    // dan item retur harus benar-benar ada pada pesanan (lihat validasiItemRetur).
-    await validasiItemRetur(conn, pesananId, input.items);
-
-    const totalRefund = input.items.reduce((sum, it) => sum + it.harga * it.qty, 0);
+    const order = pesananRows[0];
+    if (order.status === "Dibatalkan") throw new ReturError("Pesanan sudah dibatalkan.");
+    const { pilihan, subtotal, totalRefund, lengkap, sisaPiutang } = await validasiItemRetur(conn, order, input);
+    if (input.refundPratinjau !== undefined && input.refundPratinjau !== totalRefund) {
+      throw new ReturError("Nominal retur berubah. Tutup formulir dan buka ulang pesanan sebelum mengembalikan dana.");
+    }
 
     const [result] = await conn.query<ResultSetHeader>(
-      `INSERT INTO retur_pesanan (no_retur, pesanan_id, tipe, alasan, catatan, total_refund)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [noRetur, pesananId, input.tipe, input.alasan, input.catatan?.slice(0, 255) || null, totalRefund],
+      `INSERT INTO retur_pesanan (no_retur, pesanan_id, tipe, alasan, catatan, total_refund, kode_shift, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))`,
+      [noRetur, pesananId, input.tipe, input.alasan, input.catatan?.slice(0, 255) || null, totalRefund, kodeShift, terjadiAt],
     );
 
-    for (const it of input.items) {
+    for (const [index, { pi, qty, sudah }] of pilihan.entries()) {
       await conn.query(
         `INSERT INTO retur_item (retur_id, pesanan_item_id, nama_produk, qty, harga, subtotal)
          VALUES (?, ?, ?, ?, ?, ?)`,
-        [result.insertId, it.pesananItemId ?? null, it.namaProduk, it.qty, it.harga, it.harga * it.qty],
+        [result.insertId, pi.id, pi.nama_produk, qty, pi.harga, subtotal[index]],
       );
-
-      // Kembalikan efek penjualan atas stok — kebalikan dari yang dicatat saat
-      // pesanan dibuat: stok satuan +qty (stok_history 'in') dan hitungan
-      // qty_terjual konsinyasi aktif dibatalkan.
-      const pi = await resolvePesananItemRetur(conn, pesananId, it.pesananItemId ?? null, it.namaProduk);
-      if (pi) {
-        // Tujuan pengembalian stok: satuan asal; fallback legacy (pesanan_item
-        // tanpa satuan) = satuan pertama urutan FIFO (kebalikan kurangiStokProdukOtomatis).
-        let stokSatuanId = pi.produk_satuan_id;
-        if (stokSatuanId == null && pi.produk_id != null) {
-          const [psRows] = await conn.query<RowDataPacket[]>(
-            `SELECT ps.id FROM produk_satuan ps WHERE ps.produk_id = ? ORDER BY ps.harga ASC, ps.id ASC LIMIT 1`,
-            [pi.produk_id],
+      const catatan = `${noRetur} — retur ${pi.nama_produk}`;
+      if (pi.alokasi_stok != null) {
+        for (const part of alokasiRetur(pi.alokasi_stok, sudah, qty)) {
+          await mutasiStok(conn, part.satuanId, part.qty, catatan);
+        }
+      } else {
+        // Pesanan sebelum migrasi tidak menyimpan rincian pemotongan stok.
+        let satuan = pi.produk_satuan_id;
+        if (satuan == null && pi.produk_id != null) {
+          const [rows] = await conn.query<RowDataPacket[]>(
+            "SELECT id FROM produk_satuan WHERE produk_id = ? ORDER BY harga, id LIMIT 1", [pi.produk_id],
           );
-          stokSatuanId = (psRows as Array<{ id: number }>)[0]?.id ?? null;
+          satuan = rows[0]?.id;
         }
-        if (stokSatuanId != null) {
-          await kembalikanStokRetur(conn, stokSatuanId, it.qty, `${noRetur} — retur ${it.namaProduk}`);
-        }
-        // Pencatatan terjual konsinyasi memakai produk_satuan_id pesanan_item
-        // apa adanya (bisa null) — pembatalannya harus memakai nilai yang sama.
-        if (pi.produk_id != null) {
-          await batalkanTerjualKonsinyasi(conn, pi.produk_id, pi.produk_satuan_id, it.qty);
-        }
+        if (satuan != null) await mutasiStok(conn, satuan, qty, catatan);
       }
+      if (pi.produk_id != null) await batalkanTerjualKonsinyasi(conn, pi.produk_id, pi.produk_satuan_id, qty);
     }
 
-    // Status pesanan → "Dikembalikan" (perilaku UI: retur menandai pesanan retur).
-    await conn.query(`UPDATE pesanan SET status = 'Dikembalikan' WHERE id = ?`, [pesananId]);
+    const kredit = order.metode_bayar.toLowerCase().startsWith("kredit");
+    const commerce = order.asal_pesanan === "commerce";
+    if (commerce && kredit) {
+      await conn.query("UPDATE pengiriman SET status_pembayaran = ? WHERE pesanan_id = ?",
+        [sisaPiutang ? "Belum Lunas" : "Lunas", pesananId]);
+    }
+    const menunggu = commerce && order.status_pengiriman !== "Selesai";
+    const status = lengkap || !kredit ? "Dikembalikan" : sisaPiutang || menunggu ? "Diproses" : "Selesai";
+    await conn.query("UPDATE pesanan SET status = ? WHERE id = ?", [status, pesananId]);
 
     // Baca retur lengkap utk respons — pakai conn (koneksi transaksi) agar
     // membaca state yg belum commit, bukan pool lain.
@@ -1012,62 +961,6 @@ async function bacaReturByNo(conn: PoolConnection, noRetur: string, pencatat?: R
   );
 }
 
-/** Cari pesanan_item terkait item retur (untuk resolusi stok & konsinyasi). */
-async function resolvePesananItemRetur(
-  conn: PoolConnection,
-  pesananId: number,
-  pesananItemId: number | null,
-  namaProduk: string,
-): Promise<{ produk_id: number | null; produk_satuan_id: number | null } | null> {
-  if (pesananItemId != null) {
-    const [rows] = await conn.query<RowDataPacket[]>(
-      `SELECT produk_id, produk_satuan_id FROM pesanan_item WHERE id = ? AND pesanan_id = ? LIMIT 1`,
-      [pesananItemId, pesananId],
-    );
-    const r = rows[0] as { produk_id: number | null; produk_satuan_id: number | null } | undefined;
-    if (r) return r;
-  }
-  // Fallback: item retur tanpa pesananItemId — cocokkan nama produk pada pesanan
-  // yang sama (bisa ambigu bila nama sama dengan satuan berbeda; jalur UI selalu
-  // mengirim pesananItemId sehingga fallback ini jarang dipakai).
-  const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT produk_id, produk_satuan_id FROM pesanan_item
-     WHERE pesanan_id = ? AND nama_produk = ? LIMIT 1`,
-    [pesananId, namaProduk],
-  );
-  const r = rows[0] as { produk_id: number | null; produk_satuan_id: number | null } | undefined;
-  return r ?? null;
-}
-
-/** Kembalikan qty stok akibat retur (kebalikan mutasiStokPesanan) + catat history. */
-async function kembalikanStokRetur(
-  conn: PoolConnection,
-  produkSatuanId: number,
-  qty: number,
-  catatan: string,
-): Promise<void> {
-  if (qty <= 0) return;
-  const [stokRows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, qty FROM stok WHERE produk_satuan_id = ? LIMIT 1`,
-    [produkSatuanId],
-  );
-  let stok = stokRows[0] as { id: number; qty: number } | undefined;
-  if (!stok) {
-    const [ins] = await conn.query<ResultSetHeader>(
-      `INSERT INTO stok (produk_satuan_id, qty, buffer_stok) VALUES (?, 0, 0)`,
-      [produkSatuanId],
-    );
-    stok = { id: ins.insertId, qty: 0 };
-  }
-  const qtyBaru = stok.qty + qty;
-  await conn.query(`UPDATE stok SET qty = ? WHERE id = ?`, [qtyBaru, stok.id]);
-  await conn.query(
-    `INSERT INTO stok_history (stok_id, tipe, qty_delta, qty_sebelum, qty_sesudah, catatan)
-     VALUES (?, 'in', ?, ?, ?, ?)`,
-    [stok.id, qty, stok.qty, qtyBaru, catatan.slice(0, 255)],
-  );
-}
-
 /**
  * Batalkan hitungan qty terjual konsinyasi akibat retur (kebalikan
  * catatTerjualKonsinyasi). Hanya menyentuh konsinyasi AKTIF — yang sudah
@@ -1088,7 +981,7 @@ async function batalkanTerjualKonsinyasi(
      JOIN konsinyasi k ON k.id = ki.konsinyasi_id AND k.status = 'aktif'
      WHERE ki.produk_id = ?
        AND (ki.produk_satuan_id = ? OR (? IS NULL AND ki.produk_satuan_id IS NULL))
-     ORDER BY k.tanggal ASC, k.id ASC`,
+     ORDER BY k.tanggal ASC, k.id ASC FOR UPDATE`,
     [produkId, produkSatuanId, produkSatuanId],
   );
   let sisa = qty;
@@ -1185,12 +1078,23 @@ export function parseKreditListParams(params: URLSearchParams) {
   return { page, pageSize, search, dateFrom, dateTo, sortBy, sortOrder, dateRangeInvalid: false };
 }
 
+const NILAI_RETUR = `COALESCE((SELECT SUM(ri.subtotal) FROM retur_pesanan rp
+  JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id), 0)`;
+
+function saldoKredit(total: number | string, potongan: number | string) {
+  return Math.max(0, Math.round(Number(total) * 100) - Math.round(Number(potongan) * 100)) / 100;
+}
+
 export async function listKredit(
   opts: ReturnType<typeof parseKreditListParams>,
+  nomor?: string,
 ): Promise<{ items: KreditDTO[]; pagination: PesananPaginationMeta }> {
   const where: string[] = ["p.metode_bayar LIKE 'Kredit%'"];
   const params: unknown[] = [];
-  if (opts.search) {
+  if (nomor) {
+    where.push("p.no_pesanan = ?");
+    params.push(nomor);
+  } else if (opts.search) {
     where.push("p.no_pesanan LIKE ?");
     params.push(`%${opts.search}%`);
   }
@@ -1210,14 +1114,14 @@ export async function listKredit(
   );
   const total = Number(countResult.rows[0]?.total ?? 0);
 
-  const sortColumn =
-    opts.sortBy === "totalDibayar"
-      ? "COALESCE((SELECT SUM(jumlah) FROM kredit_pembayaran k WHERE k.pesanan_id = p.id), 0)"
-      : opts.sortBy === "created_at" ? "p.created_at" : `p.${opts.sortBy}`;
+  const neto = `GREATEST(0, p.total - ${NILAI_RETUR})`;
+  const cicilan = "COALESCE((SELECT SUM(jumlah) FROM kredit_pembayaran k WHERE k.pesanan_id = p.id), 0)";
+  const sortColumn = opts.sortBy === "totalDibayar" ? `LEAST(${neto}, ${cicilan})`
+    : opts.sortBy === "total" ? neto : `p.${opts.sortBy}`;
   const dir = opts.sortOrder === "asc" ? "ASC" : "DESC";
   const offset = (opts.page - 1) * opts.pageSize;
-  const { rows } = await query<PesananRow[]>(
-    `SELECT p.* FROM pesanan p ${whereSql}
+  const { rows } = await query<(PesananRow & { nilai_retur: string })[]>(
+    `SELECT p.*, ${NILAI_RETUR} AS nilai_retur FROM pesanan p ${whereSql}
      ORDER BY ${sortColumn} ${dir}, p.id ${dir}
      LIMIT ? OFFSET ?`,
     [...params, opts.pageSize, offset],
@@ -1261,10 +1165,12 @@ export async function listKredit(
 
   const items = rows.map((row) => {
     const pembayaran = payByOrder.get(row.id) ?? [];
-    const totalDibayar = pembayaran.reduce((s, p) => s + p.jumlah, 0);
-    const sisa = Math.max(0, Number(row.total) - totalDibayar);
+    const total = saldoKredit(row.total, row.nilai_retur);
+    const totalDibayar = Math.min(total, saldoKredit(pembayaran.reduce((s, p) => s + p.jumlah, 0), 0));
+    const sisa = saldoKredit(total, totalDibayar);
     return {
       ...toPesananDTO(row, itemsByOrder.get(row.id) ?? []),
+      total,
       totalDibayar,
       sisa,
       isLunas: sisa === 0,
@@ -1286,7 +1192,7 @@ export async function getKreditByNo(noPesanan: string): Promise<KreditDTO | null
     sortBy: "created_at",
     sortOrder: "desc",
     dateRangeInvalid: false,
-  });
+  }, noPesanan);
   const found = list.items.find((k) => k.noPesanan === noPesanan);
   return found ?? null;
 }
@@ -1296,49 +1202,64 @@ export async function addKreditPembayaranTx(
   noPesanan: string,
   input: AddKreditPembayaranInput,
   dicatatOleh: string,
-): Promise<KreditDTO | null> {
-  const found = await withTransaction<boolean>(async (conn) => {
+  kodeShift: string | null = null,
+  terjadiAt: Date | null = null,
+): Promise<{ kredit: KreditDTO; duplicate: boolean } | null> {
+  const status = await withTransaction<"baru" | "duplikat" | null>(async (conn) => {
     const [pesananRows] = await conn.query<RowDataPacket[]>(
-      `SELECT id, total, metode_bayar FROM pesanan WHERE no_pesanan = ? LIMIT 1`,
+      `SELECT id, total, metode_bayar, asal_pesanan, status_pengiriman FROM pesanan WHERE no_pesanan = ? LIMIT 1 FOR UPDATE`,
       [noPesanan],
     );
-    const pesanan = (pesananRows as Array<{ id: number; total: number; metode_bayar: string }>)[0];
-    if (!pesanan) return false;
+    const pesanan = pesananRows[0];
+    if (!pesanan) return null;
     if (!pesanan.metode_bayar.toLowerCase().startsWith("kredit")) {
       throw new Error("Pesanan ini bukan pesanan kredit.");
     }
-    const [payRows] = await conn.query<RowDataPacket[]>(
-      `SELECT COALESCE(SUM(jumlah), 0) AS terbayar FROM kredit_pembayaran WHERE pesanan_id = ?`,
-      [pesanan.id],
-    );
-    const terbayar = Number((payRows as RowDataPacket[])[0]?.terbayar ?? 0);
-    const sisa = Math.max(0, Number(pesanan.total) - terbayar);
-    if (input.jumlah <= 0) throw new Error("Jumlah pembayaran harus lebih dari 0.");
-    if (input.jumlah > sisa) {
-      throw new Error(`Jumlah pembayaran melebihi sisa (${sisa}).`);
+    const jumlah = angkaDari(input.jumlah);
+    if (jumlah == null || jumlah <= 0 || Math.round(jumlah * 100) / 100 !== jumlah) {
+      throw new Error("Jumlah pembayaran harus lebih dari 0 dan maksimal dua desimal.");
     }
     // Idempotensi push offline: `clientRef` yang sudah tercatat tidak boleh
     // dibukukan dua kali — cukup balikkan keadaan terakhir apa adanya.
-    const clientRef = (input.clientRef ?? "").trim().slice(0, 64) || null;
+    const clientRef = (input.clientRef ?? "").trim() || null;
+    if (clientRef && clientRef.length > 64) throw new Error("Referensi pembayaran maksimal 64 karakter.");
     if (clientRef) {
       const [dup] = await conn.query<RowDataPacket[]>(
-        `SELECT id FROM kredit_pembayaran WHERE client_ref = ? LIMIT 1`,
+        `SELECT pesanan_id, jumlah FROM kredit_pembayaran WHERE client_ref = ? LIMIT 1`,
         [clientRef],
       );
-      if ((dup as RowDataPacket[]).length > 0) return true;
+      if (dup.length) {
+        if (dup[0].pesanan_id !== pesanan.id || Number(dup[0].jumlah) !== jumlah) {
+          throw new Error("Referensi pembayaran sudah dipakai transaksi lain.");
+        }
+        return "duplikat";
+      }
     }
-    await conn.query(
-      `INSERT INTO kredit_pembayaran (pesanan_id, jumlah, dicatat_oleh, catatan, client_ref) VALUES (?, ?, ?, ?, ?)`,
-      [pesanan.id, input.jumlah, dicatatOleh, input.catatan?.slice(0, 255) || null, clientRef],
+    const [[saldo]] = await conn.query<RowDataPacket[]>(
+      `SELECT ${NILAI_RETUR} AS nilai_retur,
+              (SELECT SUM(jumlah) FROM kredit_pembayaran WHERE pesanan_id = p.id) AS terbayar
+       FROM pesanan p WHERE p.id = ?`, [pesanan.id],
     );
-    // Bila angsuran ini melunasi seluruh sisa → tandai pesanan 'Selesai'.
-    if (input.jumlah >= sisa) {
-      await conn.query(`UPDATE pesanan SET status = 'Selesai' WHERE id = ?`, [pesanan.id]);
+    const sisa = saldoKredit(saldoKredit(pesanan.total, saldo.nilai_retur), saldo.terbayar);
+    if (jumlah > sisa) throw new Error(`Jumlah pembayaran melebihi sisa (${sisa}).`);
+    await conn.query(
+      `INSERT INTO kredit_pembayaran (pesanan_id, jumlah, dicatat_oleh, catatan, client_ref, kode_shift, created_at) VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))`,
+      [pesanan.id, jumlah, dicatatOleh, input.catatan?.slice(0, 255) || null, clientRef, kodeShift, terjadiAt],
+    );
+    if (jumlah >= sisa) {
+      const commerce = pesanan.asal_pesanan === "commerce";
+      if (commerce) {
+        await conn.query("UPDATE pengiriman SET status_pembayaran = 'Lunas' WHERE pesanan_id = ?", [pesanan.id]);
+      }
+      if (!commerce || pesanan.status_pengiriman === "Selesai") {
+        await conn.query("UPDATE pesanan SET status = 'Selesai' WHERE id = ?", [pesanan.id]);
+      }
     }
-    return true;
+    return "baru";
   });
-  if (!found) return null;
-  return getKreditByNo(noPesanan);
+  if (!status) return null;
+  const kredit = await getKreditByNo(noPesanan);
+  return kredit ? { kredit, duplicate: status === "duplikat" } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1440,47 +1361,19 @@ export async function updatePengirimanPesanan(
   noPesanan: string,
   input: { kurirId?: number | null; statusPengiriman?: StatusPengiriman },
 ): Promise<PesananDTO | null> {
-  const pesanan = await getPesananByNo(noPesanan);
-  if (!pesanan) return null;
-  if (pesanan.asal !== "commerce") throw new Error("NOT_COMMERCE");
-
-  const sets: string[] = [];
-  const args: unknown[] = [];
-
-  if (input.kurirId !== undefined) {
-    // Validasi kurir adalah user aktif role kurir.
-    const kurir = await getKurirById(input.kurirId);
-    if (input.kurirId != null && (!kurir || kurir.role !== "kurir")) throw new Error("INVALID_KURIR");
-    sets.push("kurir_id = ?");
-    args.push(input.kurirId ?? null);
+  if (input.statusPengiriman === "Menunggu Kurir" ||
+      (input.statusPengiriman === undefined && input.kurirId == null)) {
+    throw new PengirimanActionError("Status pengiriman tidak dapat direset.");
   }
-
-  if (input.statusPengiriman !== undefined) {
-    sets.push("status_pengiriman = ?");
-    args.push(input.statusPengiriman);
-    // Transisi otomatis status utama & timestamp.
-    if (input.statusPengiriman === "Diantar") {
-      sets.push("dikirim_at = NOW()");
-      sets.push("status = 'Diproses'");
-    } else if (input.statusPengiriman === "Selesai") {
-      sets.push("selesai_at = NOW()");
-      sets.push("status = 'Selesai'");
-    } else if (input.statusPengiriman === "Menunggu Kurir") {
-      sets.push("kurir_id = NULL");
-      sets.push("dikirim_at = NULL");
-      sets.push("selesai_at = NULL");
-      sets.push("status = 'Diproses'");
-    }
-  } else if (input.kurirId !== undefined && input.kurirId != null) {
-    // Assign kurir tanpa status eksplisit → otomatis Diantar.
-    sets.push("status_pengiriman = 'Diantar'");
-    sets.push("dikirim_at = NOW()");
-    sets.push("status = 'Diproses'");
+  const selesai = input.statusPengiriman === "Selesai";
+  if (selesai && input.kurirId !== undefined) {
+    throw new PengirimanActionError("Kurir tidak dapat diganti saat menyelesaikan pengiriman.");
   }
-
-  if (sets.length === 0) return pesanan;
-  await execute(`UPDATE pesanan SET ${sets.join(", ")} WHERE no_pesanan = ?`, [...args, noPesanan]);
-  return getPesananByNo(noPesanan);
+  const id = await prosesPengiriman({ noPesanan }, {
+    aksi: selesai ? "selesai" : "kirim",
+    kurirId: input.kurirId ?? undefined,
+  });
+  return id == null ? null : getPesananByNo(noPesanan);
 }
 
 export { execute };

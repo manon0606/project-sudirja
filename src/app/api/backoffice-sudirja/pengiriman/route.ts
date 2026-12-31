@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { listPengiriman, parsePengirimanListParams } from "@/lib/pengiriman-service";
 
 /** GET /pengiriman — daftar pengiriman pesanan commerce (1 pesanan = 1 pengiriman). */

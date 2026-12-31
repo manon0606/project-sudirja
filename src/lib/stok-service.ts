@@ -1,4 +1,5 @@
 import "server-only";
+import { catatRiwayatStok } from "@/lib/mutasi-stok";
 
 import { query, execute, withTransaction } from "@/lib/db";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
@@ -295,7 +296,7 @@ export async function updateStokBySku(sku: string, input: StokMutationInput): Pr
       // Current stok row.
       let stok = (
         await conn.query<RowDataPacket[]>(
-          `SELECT id, qty, buffer_stok, batas_bawah FROM stok WHERE produk_satuan_id = ? LIMIT 1`,
+          `SELECT id, qty, buffer_stok, batas_bawah FROM stok WHERE produk_satuan_id = ? LIMIT 1 FOR UPDATE`,
           [psId],
         )
       )[0][0] as { id: number; qty: number; buffer_stok: number; batas_bawah: number | null } | undefined;
@@ -343,13 +344,7 @@ export async function updateStokBySku(sku: string, input: StokMutationInput): Pr
 
       // History: only when qty actually changed.
       if (row.qty !== undefined && row.qty !== stok.qty) {
-        const delta = row.qty - stok.qty;
-        const tipe = delta > 0 ? "in" : "out";
-        await conn.query(
-          `INSERT INTO stok_history (stok_id, tipe, qty_delta, qty_sebelum, qty_sesudah, catatan)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [stok.id, tipe, delta, stok.qty, row.qty, input.catatan?.slice(0, 255) ?? null],
-        );
+        await catatRiwayatStok(conn, stok.id, stok.qty, row.qty, input.catatan ?? null);
       }
     }
     return true;

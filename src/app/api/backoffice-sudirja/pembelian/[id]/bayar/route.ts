@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, adminDenganIzin } from "@/lib/api-helpers";
 import {
   BayarPembelianError,
   bayarPembelian,
@@ -14,10 +14,9 @@ type Ctx = { params: Promise<{ id: string }> };
  * Body: { jumlah, catatan? } — pencatat diambil dari sesi admin.
  */
 export async function POST(request: NextRequest, ctx: Ctx) {
-  const tolak = await tolakTanpaIzin(["hutang","pembelian"]);
-  if (tolak) return tolak;
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau sudah berakhir.");
+  const akses = await adminDenganIzin(["hutang","pembelian"]);
+  if ("error" in akses) return akses.error;
+  const { admin } = akses;
 
   const id = Number((await ctx.params).id);
   if (!Number.isInteger(id) || id <= 0) return fail(422, "VALIDATION_ERROR", "ID pembelian tidak valid.");

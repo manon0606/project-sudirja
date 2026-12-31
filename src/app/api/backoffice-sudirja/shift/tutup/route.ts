@@ -14,8 +14,8 @@ import type { TutupShiftInput } from "@/lib/shift-types";
  * mengembalikan keadaan akhir tanpa menghitung ulang.
  */
 export async function POST(request: NextRequest) {
-  const requester = await requireAdminOrPosKey(request);
-  if (!requester) return fail(401, "UNAUTHORIZED", "Sesi tidak valid atau API key POS tidak sah.");
+  const requester = await requireAdminOrPosKey(request, "pesanan");
+  if ("error" in requester) return requester.error;
 
   let body: unknown;
   try {

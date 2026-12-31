@@ -57,11 +57,13 @@ Settings (generate/export).
 - **Supplier** (master) → **pembelian** & **konsinyasi** wajib memilih supplier.
 - **Satuan produk** (`produk_satuan_id`) → pembelian, konsinyasi, dan pesanan
   mengurangi/menambah stok per satuan yang dipilih (catatan `stok_history`).
+- **Retur pesanan** tersedia lewat detail pesanan. Kasir memilih sebagian atau semua barang tersisa. Contoh pesanan Rp30.000 dengan diskon Rp6.000 dan cicilan Rp18.000 menghasilkan nilai retur penuh Rp24.000, pengurangan tagihan Rp6.000, dan dana kembali Rp18.000. Jika nominal berubah saat konfirmasi, buka ulang pesanan dan periksa kembali sebelum menyerahkan uang.
+- **POS offline** menampilkan selisih stok di detail pesanan backoffice. Cocokkan dengan stok fisik sebelum penyesuaian. POS baru menghitung pengembalian dana melalui `pratinjau_retur` di SQLite dan menghitung ulang saat menyimpan. Versi lama masih bisa menampilkan harga penuh. Selama offline, perangkat belum mengetahui pembayaran atau retur yang baru dibuat di tempat lain. Hindari memproses pesanan yang sama dari dua tempat dan cocokkan dengan catatan server sebelum penyelesaian kas. Jika nama dan harga sama untuk beberapa satuan, periksa status sinkronisasi dan identitas item sebelum mencoba ulang.
 - **Konsinyasi**: create +stok; jual (pesanan) −stok & update `qty_terjual`;
   retur pesanan → +stok kembali & `qty_terjual` dibatalkan;
   selesai/hapus → sisa dikembalikan −stok.
 - **Pembelian**: create +stok; hapus → stok dikembalikan. **Metode bayar** (Tunai/Kredit + periode) dipilih lewat modal "Lanjut ke Pembayaran"; pembelian **Kredit** otomatis menjadi baris **Hutang** (jatuh tempo = tanggal + 1/3/6/12 bulan) dan dapat dibayar bertahap lewat "Catat Pembayaran" (tabel `pembelian_bayar`); pembelian Tunai selalu lunas.
-- **Pengiriman**: otomatis 1 baris per pesanan commerce (dibuat idempoten saat daftar diakses); data penerima/alamat dari pelanggan, ongkir dari Pemetaan sesuai kecamatan. Status mengikuti `pesanan.status_pengiriman` (Siap Dikirim → Dalam Perjalanan → Terkirim); aksi kirim/selesai/alih-kurir mencatat event di `pengiriman_event`; selesai mengubah status pembayaran "Tagih di Tempat" → "Lunas".
+- **Pengiriman** dibuat bersama pesanan Commerce. Sistem mengambil penerima dan alamat dari pelanggan serta ongkir dari Pemetaan sesuai kecamatan. Commerce dan Pengiriman mencatat setiap perpindahan status dan pergantian kurir dalam riwayat yang sama. Saat barang diterima, tagihan tunai di tempat menjadi lunas. Kredit tetap mengikuti saldo setelah angsuran dan retur.
 - **Tarik Tunai**: catatan penarikan kas (multi-rincian, sumber kas, kategori) — entitas mandiri; **tidak** memengaruhi kas shift maupun Laporan. Create + read + export CSV saja.
 - **Pengeluaran**: pengeluaran pribadi toko (prive), create + read saja; **otomatis masuk hitungan Laporan** (segmen "Pengeluaran" + komponen `totalPengeluaran`/laba bersih).
 - **Modal Awal**: entri setoran modal (boleh lebih dari satu) → jadi komponen "Modal Awal" pada **Posisi Aset** di Laporan. Create + read + delete (tanpa edit).
@@ -133,8 +135,7 @@ Migrasi DB dijalankan manual via `mysql web_sudirja < db/migrations/*.sql`
   - **Laporan**: header "Laporan", kartu `Buat Laporan Baru` inline dengan 4 tile
     tipe (Harian/Bulanan/Tahunan/Custom) + input per tipe, kartu preview sukses
     (Lihat/Unduh), kartu `Riwayat Laporan` (search, sort, pagination; riwayat
-    disimpan di `localStorage` `sudirja_laporan_history` karena backend generate
-    real-time), dan modal `Lihat` berisi `Ringkasan Total` 3 kolom + 6 seksi
+    disimpan di `sessionStorage` per tab dan sesi login, lalu dibersihkan saat keluar), dan modal `Lihat` berisi `Ringkasan Total` 3 kolom + 6 seksi
     (Transaksi POS, Transaksi Online, Pembelian, Konsinyasi, Cash In, Cash Out)
     dengan segmen minggu/bulan untuk laporan bulanan/tahunan/custom.
   - **Pembelian**: header + tombol `Buat Pembelian Baru`, baris filter

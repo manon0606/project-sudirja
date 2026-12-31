@@ -1,4 +1,6 @@
 import "server-only";
+import { mutasiStok } from "@/lib/mutasi-stok";
+import { nomorDokumen } from "@/lib/nomor-dokumen";
 
 import { execute, query, withTransaction } from "@/lib/db";
 import type { ResultSetHeader, RowDataPacket, PoolConnection } from "mysql2/promise";
@@ -284,20 +286,7 @@ async function ulangSaatDuplikat<T>(aksi: () => Promise<T>, maksPercobaan = 3): 
  * koneksi transaksi yang sama agar tidak ada balapan baca-tulis.
  */
 export async function generateNoKonsinyasi(conn?: PoolConnection): Promise<string> {
-  const now = new Date();
-  const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  const prefix = `KON-${ymd}-`;
-  // SUBSTRING(no_konsinyasi, prefix.length + 1) → bagian "001" di belakang strip.
-  const sql = `SELECT COALESCE(MAX(CAST(SUBSTRING(no_konsinyasi, ${prefix.length + 1}) AS UNSIGNED)), 0) + 1 AS next
-               FROM konsinyasi WHERE no_konsinyasi LIKE ?`;
-  if (conn) {
-    // FOR UPDATE: current read (melihat commit transaksi lain) + kunci rentang,
-    // sehingga penomoran paralel terserialisasi dan tidak menghasilkan duplikat.
-    const [rows] = await conn.query<RowDataPacket[]>(`${sql} FOR UPDATE`, [`${prefix}%`]);
-    return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
-  }
-  const { rows } = await query<RowDataPacket[]>(sql, [`${prefix}%`]);
-  return `${prefix}${String(Number(rows[0]?.next ?? 1)).padStart(3, "0")}`;
+  return nomorDokumen("KON", conn);
 }
 
 async function supplierExists(id: number, conn?: PoolConnection): Promise<boolean> {
@@ -322,34 +311,6 @@ async function resolveSatuanInfo(conn: PoolConnection, produkSatuanId: number, s
   );
   const r = rows[0] as { satuan_nama: string; produk_id: number } | undefined;
   return r ? { nama: r.satuan_nama, produkId: r.produk_id } : null;
-}
-
-/**
- * Mutasi stok satuan produk (delta bisa +/−) di dalam transaksi yang sama.
- * Membuat baris stok bila belum ada; mencatat stok_history.
- */
-async function mutasiStok(conn: PoolConnection, produkSatuanId: number, delta: number, catatan: string | null): Promise<void> {
-  if (delta === 0) return;
-  // Pastikan baris stok ada.
-  const [stokRows] = await conn.query<RowDataPacket[]>(
-    `SELECT id, qty FROM stok WHERE produk_satuan_id = ? LIMIT 1`,
-    [produkSatuanId],
-  );
-  let stok = stokRows[0] as { id: number; qty: number } | undefined;
-  if (!stok) {
-    const [ins] = await conn.query<ResultSetHeader>(
-      `INSERT INTO stok (produk_satuan_id, qty, buffer_stok) VALUES (?, 0, 0)`,
-      [produkSatuanId],
-    );
-    stok = { id: ins.insertId, qty: 0 };
-  }
-  const qtyBaru = Math.max(0, stok.qty + delta);
-  await conn.query(`UPDATE stok SET qty = ? WHERE id = ?`, [qtyBaru, stok.id]);
-  await conn.query(
-    `INSERT INTO stok_history (stok_id, tipe, qty_delta, qty_sebelum, qty_sesudah, catatan)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [stok.id, delta > 0 ? "in" : "out", delta, stok.qty, qtyBaru, (catatan ?? "").slice(0, 255)],
-  );
 }
 
 export async function createKonsinyasi(input: CreateKonsinyasiInput): Promise<KonsinyasiDTO> {
@@ -394,16 +355,26 @@ export async function createKonsinyasi(input: CreateKonsinyasiInput): Promise<Ko
   return created;
 }
 
+async function kunciKonsinyasi(conn: PoolConnection, id: number) {
+  const [[header]] = await conn.query<KonsinyasiRow[]>(
+    "SELECT no_konsinyasi, status FROM konsinyasi WHERE id = ? FOR UPDATE", [id],
+  );
+  if (!header) return null;
+  const [rows] = await conn.query<ItemRow[]>(
+    "SELECT * FROM konsinyasi_item WHERE konsinyasi_id = ? ORDER BY id FOR UPDATE", [id],
+  );
+  return { noKonsinyasi: header.no_konsinyasi, status: header.status, items: rows.map(toItemDTO) };
+}
+
 /**
  * Selesaikan konsinyasi: kurangi stok utk sisa yg TIDAK terjual & tidak
  * dikembalikan (barang sisa dianggap dikembalikan ke supplier), set
  * qty_dikembalikan = sisa, lalu status = selesai.
  */
 export async function selesaikanKonsinyasi(id: number): Promise<KonsinyasiDTO | null> {
-  const current = await getKonsinyasiById(id);
-  if (!current) return null;
-  if (current.status === "selesai") return current;
   await withTransaction(async (conn) => {
+    const current = await kunciKonsinyasi(conn, id);
+    if (!current || current.status === "selesai") return;
     for (const it of current.items) {
       if (!it.produkSatuanId) continue;
       const sisa = Math.max(0, it.qtyKonsinyasi - it.qtyTerjual - it.qtyDikembalikan);
@@ -439,21 +410,22 @@ export async function returKonsinyasi(
   id: number,
   items: ReturKonsinyasiItemInput[],
 ): Promise<KonsinyasiDTO | null> {
-  const current = await getKonsinyasiById(id);
-  if (!current) return null;
-  if (current.status === "selesai") throw new Error("SUDAH_SELESAI");
-  const byId = new Map(current.items.map((it) => [it.id, it]));
-  let totalQty = 0;
-  for (const r of items) {
-    const it = byId.get(r.id);
-    if (!it) throw new Error("ITEM_NOT_FOUND");
-    if (!Number.isInteger(r.qtyReturn) || r.qtyReturn <= 0) throw new Error("QTY_INVALID");
-    const sisa = Math.max(0, it.qtyKonsinyasi - it.qtyTerjual - it.qtyDikembalikan);
-    if (r.qtyReturn > sisa) throw new Error("QTY_MELEBIHI_SISA");
-    totalQty += r.qtyReturn;
-  }
-  if (totalQty === 0) throw new Error("QTY_KOSONG");
   await withTransaction(async (conn) => {
+    const current = await kunciKonsinyasi(conn, id);
+    if (!current) return;
+    if (current.status === "selesai") throw new Error("SUDAH_SELESAI");
+    const byId = new Map(current.items.map((it) => [it.id, it]));
+    let totalQty = 0;
+    for (const r of items) {
+      const it = byId.get(r.id);
+      if (!it) throw new Error("ITEM_NOT_FOUND");
+      if (!Number.isInteger(r.qtyReturn) || r.qtyReturn <= 0) throw new Error("QTY_INVALID");
+      const sisa = Math.max(0, it.qtyKonsinyasi - it.qtyTerjual - it.qtyDikembalikan);
+      if (r.qtyReturn > sisa) throw new Error("QTY_MELEBIHI_SISA");
+      it.qtyDikembalikan += r.qtyReturn;
+      totalQty += r.qtyReturn;
+    }
+    if (totalQty === 0) throw new Error("QTY_KOSONG");
     for (const r of items) {
       const it = byId.get(r.id);
       if (!it) continue;
@@ -465,10 +437,7 @@ export async function returKonsinyasi(
         [r.qtyReturn, r.id],
       );
     }
-    const tuntas = current.items.every((it) => {
-      const tambahan = items.find((r) => r.id === it.id)?.qtyReturn ?? 0;
-      return it.qtyKonsinyasi <= it.qtyTerjual + it.qtyDikembalikan + tambahan;
-    });
+    const tuntas = current.items.every((it) => it.qtyKonsinyasi <= it.qtyTerjual + it.qtyDikembalikan);
     if (tuntas) await conn.query(`UPDATE konsinyasi SET status = 'selesai' WHERE id = ?`, [id]);
   });
   return getKonsinyasiById(id);
@@ -479,9 +448,9 @@ export async function returKonsinyasi(
  * terjual & belum dikembalikan (barang titipan ditarik kembali).
  */
 export async function deleteKonsinyasi(id: number): Promise<boolean> {
-  const current = await getKonsinyasiById(id);
-  if (!current) return false;
-  await withTransaction(async (conn) => {
+  return withTransaction(async (conn) => {
+    const current = await kunciKonsinyasi(conn, id);
+    if (!current) return false;
     for (const it of current.items) {
       if (!it.produkSatuanId) continue;
       const sisa = Math.max(0, it.qtyKonsinyasi - it.qtyTerjual - it.qtyDikembalikan);
@@ -490,8 +459,8 @@ export async function deleteKonsinyasi(id: number): Promise<boolean> {
       }
     }
     await conn.query(`DELETE FROM konsinyasi WHERE id = ?`, [id]);
+    return true;
   });
-  return true;
 }
 
 // ---------------------------------------------------------------------------

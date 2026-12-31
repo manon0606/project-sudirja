@@ -14,7 +14,7 @@
  * * Delta memakai `updated_at` (semua entitas cache sudah punya kolom ini).
  *   Filter `>= since` (inklusif) supaya update dalam detik yang sama tidak
  *   lolos; baris kembar di sisi POS tidak masalah karena di-upsert per kunci.
- * * `next` = waktu server saat query MULAI. Simpan itu sebagai `since` berikutnya
+ * * `next` = waktu server saat query MULAI. Simpan setelah semua halaman selesai sebagai `since` berikutnya
  *   — perubahan sesudahnya pasti ikut pull berikutnya.
  * * Nilai uang dikirim sebagai string desimal ("10000.00") mengikuti pola
  *   `decimal(12,2)` MySQL.
@@ -98,12 +98,26 @@ export interface SyncPromoDTO {
   updatedAt: string;
 }
 
+/** Satu halaman ID yang masih ada di server, termasuk produk nonaktif.
+ * Setelah semua halaman lengkap, POS bisa membersihkan cache yang usang. */
+export interface IndeksSinkron {
+  versi: 1;
+  setelah: number;
+  lanjut: number | null;
+  produk: number[];
+  produkSatuan: number[];
+  promo: number[];
+  stok: [id: number, produkSatuanId: number, qty: number][];
+}
+
 export interface SyncPullResponse {
   /** Waktu server saat query mulai — pakai ini sebagai `since` berikutnya. */
   next: string;
   since: string | null;
   counts: Record<SyncEntity, number>;
-  /** Entitas yang kena batas `limit` — pull lagi dengan `since` lebih baru. */
+  /** Lanjutkan dengan ?cursor=nextCursor sampai null, baru simpan next. */
+  nextCursor: string | null;
+  /** Entitas yang masih memiliki baris di halaman berikutnya. */
   truncated: SyncEntity[];
   produk: SyncProdukDTO[];
   produkSatuan: SyncProdukSatuanDTO[];
@@ -133,13 +147,14 @@ export interface SyncPushItemResult {
 }
 
 /** Retur dalam batch — perlu `noPesanan` untuk menemukan pesanan induknya. */
-export type SyncPushRetur = CreateReturInput & { noPesanan: string };
+export type SyncPushRetur = CreateReturInput & { noPesanan: string; kodeShift?: string; terjadiAt?: string };
 
 /** Angsuran kredit dalam batch — perlu `noPesanan` + `clientRef` idempotensi. */
-export type SyncPushKreditPembayaran = AddKreditPembayaranInput & { noPesanan: string };
+export type SyncPushKreditPembayaran = AddKreditPembayaranInput & { noPesanan: string; kodeShift?: string; terjadiAt?: string };
 
 /** Transaksi dalam batch + identitas kasir yang melayani di perangkat itu. */
 export type SyncPushPesanan = CreatePesananInput & {
+  kodeShift?: string;
   kasirNama?: string | null;
   kasirUsername?: string | null;
 };

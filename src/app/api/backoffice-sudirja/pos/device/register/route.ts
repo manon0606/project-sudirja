@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { ok, fail, requireAdmin } from "@/lib/api-helpers";
+import { ok, fail, bacaSesi } from "@/lib/api-helpers";
 import { registerDevice } from "@/lib/device-service";
 
 /**
@@ -7,14 +7,17 @@ import { registerDevice } from "@/lib/device-service";
  *
  * Body: { deviceId, nama }
  *
- * Hanya admin backoffice (cookie) yang boleh memanggil — token perangkat TIDAK
+ * Hanya superadmin backoffice (cookie) yang boleh memanggil — token perangkat TIDAK
  * boleh bisa mendaftarkan perangkat lain. Token plaintext dikembalikan SEKALI
  * di sini; memanggil ulang dengan `deviceId` sama mengeluarkan token baru dan
  * menonaktifkan yang lama (cara mengganti token yang hilang).
  */
 export async function POST(request: NextRequest) {
-  const admin = await requireAdmin();
-  if (!admin) return fail(401, "UNAUTHORIZED", "Hanya admin backoffice yang boleh mendaftarkan perangkat.");
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi.error;
+  const admin = sesi.admin;
+  if (!admin) return fail(401, "UNAUTHORIZED", "Hanya superadmin backoffice yang boleh mendaftarkan perangkat.");
+  if (!admin.isSuperadmin) return fail(403, "UNAUTHORIZED", "Pengelolaan perangkat POS khusus superadmin.");
 
   let body: unknown;
   try {

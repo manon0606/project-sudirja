@@ -1,9 +1,10 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePemuatan } from "./usePemuatan";
+import { useCallback, useMemo, useRef, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import { ApiClientError } from "@/lib/api-client";
 import { bulkCreatePromos, createPromo, downloadPromoCsv, listPromos, updatePromo } from "@/lib/promo-api";
-import { parseCsv } from "./BulkUploadReference";
+import { parseCsv } from "@/lib/csv";
 import Modal from "./Modal";
 import DatePicker from "./DatePicker";
 import type { BulkPromoResult, CreatePromoInput, PromoDTO, PromoType } from "@/lib/promo-types";
@@ -12,8 +13,6 @@ import {
   X, ChevronLeft, ChevronRight, ChevronDown, Tag, Calendar, CheckCircle, Percent, DollarSign, Truck,
   CheckSquare, Square, Download, Plus, Upload, Edit, Pencil, Trash2
 } from "lucide-react";
-import { format } from "date-fns";
-import { id as localeId } from "date-fns/locale";
 import { fmtWib } from "@/lib/date-utils";
 
 const types: PromoType[] = ["Diskon Ongkir", "Diskon Nominal", "Diskon %"];
@@ -620,7 +619,7 @@ export default function Promo() {
   const [busy, setBusy] = useState(false);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     try {
       const sortBy = sortField ?? undefined;
@@ -630,21 +629,19 @@ export default function Promo() {
         search, tipe: tipe === "all" ? "" : tipe,
         sortBy, sortOrder,
       });
+      if (signal.aborted) return;
       setItems(result.items);
+      setSelected(new Set());
       setTotal(result.pagination.total);
       setTotalPages(result.pagination.totalPages);
       setError("");
     } catch (e) {
+      if (signal.aborted) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal memuat data promo.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [page, itemsPerPage, search, tipe, sortField, sortDirection]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  // Reset selection when the visible page changes.
-  useEffect(() => { setSelected(new Set()); }, [items]);
+  }, [page, itemsPerPage, search, tipe, sortField, sortDirection]));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -853,7 +850,7 @@ export default function Promo() {
                 value={search}
                 onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                 className="w-full pl-10 pr-10 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               />
               {search && (
                 <button
@@ -871,7 +868,7 @@ export default function Promo() {
                 value={tipe}
                 onChange={(e) => { setTipe(e.target.value); setPage(1); }}
                 className="appearance-none pl-4 pr-10 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 cursor-pointer"
-                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
               >
                 <option value="all">Semua Tipe</option>
                 {types.map((t) => <option key={t} value={t}>{t}</option>)}
@@ -1000,7 +997,7 @@ export default function Promo() {
                         value={itemsPerPage}
                         onChange={(e) => { setItemsPerPage(Number(e.target.value)); setPage(1); }}
                         className="appearance-none pl-3 pr-8 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 cursor-pointer"
-                        style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                        style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                       >
                         <option value={10}>10</option>
                         <option value={25}>25</option>

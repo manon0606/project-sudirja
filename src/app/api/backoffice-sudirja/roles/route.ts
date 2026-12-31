@@ -1,9 +1,9 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createRole, listRoles, validateRoleCreate } from "@/lib/user-service";
 
 /** GET /roles — daftar semua role + permission. */
-export async function GET(_request: NextRequest) {
+export async function GET() {
   const tolak = await tolakTanpaIzin(["user"]);
   if (tolak) return tolak;
   try {

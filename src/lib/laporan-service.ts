@@ -1,4 +1,6 @@
 import "server-only";
+import { hitungTotalPembelian, hitungSisaHutangPiutang, round2 } from "@/lib/perhitungan-pembelian";
+export { hitungSisaHutangPiutang };
 
 import { query } from "@/lib/db";
 import type { RowDataPacket } from "mysql2/promise";
@@ -93,7 +95,7 @@ const iso = (v: Date | string) => (v instanceof Date ? v.toISOString() : new Dat
 // Fungsi murni posisi aset (tanpa DB — diuji langsung)
 // ---------------------------------------------------------------------------
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+
 
 /** Awal waktu untuk perhitungan kumulatif (posisi berjalan s.d. akhir periode). */
 const AWAL_WAKTU = "1970-01-01 00:00:00";
@@ -118,14 +120,7 @@ export function hitungAset(input: {
  * pembelian-service: subtotal item + biaya bahan repack, lalu + PPN.
  */
 export function hitungGrandTotalPembelian(input: { subtotal: number; biayaRepack: number; ppn: number }): number {
-  const totalPembelian = round2(input.subtotal + input.biayaRepack);
-  const totalPpn = round2((totalPembelian * input.ppn) / 100);
-  return round2(totalPembelian + totalPpn);
-}
-
-/** Sisa hutang/piutang dari agregat: total − yang sudah dibayar. */
-export function hitungSisaHutangPiutang(total: number, totalDibayar: number): number {
-  return round2(total - totalDibayar);
+  return hitungTotalPembelian(input).grandTotal;
 }
 
 /**
@@ -261,7 +256,9 @@ function resolveRange(params: LaporanParamsInput, now = new Date()) {
       }
     }
   }
-  return { from, to, fromStr: fmtDt(from), toStr: fmtDt(to) };
+  // Batas SQL eksklusif pada awal hari berikutnya, termasuk bila kolom menyimpan mikrodetik.
+  const batas = new Date(to.getTime() + 1);
+  return { from, to, fromStr: fmtDt(from), toStr: fmtDt(batas) };
 }
 
 /** Ambil pesanan (penjualan + cash) pada rentang — kecuali dibatalkan.
@@ -275,13 +272,13 @@ async function queryPesanan(from: string, to: string): Promise<PesananRow2[]> {
             p.cash_in, p.cash_out, p.status,
             (SELECT COALESCE(SUM(ri.subtotal),0) FROM retur_pesanan rp
                JOIN retur_item ri ON ri.retur_id = rp.id
-              WHERE rp.pesanan_id = p.id) AS nilai_retur
+              WHERE rp.pesanan_id = p.id AND rp.created_at < ?) AS nilai_retur
      FROM pesanan p
      LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
-     WHERE p.created_at >= ? AND p.created_at <= ?
+     WHERE p.created_at >= ? AND p.created_at < ?
        AND p.status <> 'Dibatalkan'
      ORDER BY p.created_at ASC`,
-    [from, to],
+    [to, from, to],
   );
   return rows;
 }
@@ -304,7 +301,7 @@ async function queryPembelian(from: string, to: string): Promise<PembelianRow2[]
               ),0) FROM pembelian_item pi WHERE pi.pembelian_id = pb.id) AS estimasi_laba
      FROM pembelian pb
      LEFT JOIN supplier s ON s.id = pb.supplier_id
-     WHERE pb.tanggal >= ? AND pb.tanggal <= ?
+     WHERE pb.tanggal >= ? AND pb.tanggal < ?
      ORDER BY pb.tanggal ASC`,
     [from, to],
   );
@@ -319,7 +316,7 @@ async function queryKonsinyasi(from: string, to: string): Promise<KonsinyasiRow2
             (SELECT COALESCE(SUM(ki.qty_dikembalikan * ki.harga_beli),0) FROM konsinyasi_item ki WHERE ki.konsinyasi_id = k.id) AS total_dikembalikan
      FROM konsinyasi k
      LEFT JOIN supplier s ON s.id = k.supplier_id
-     WHERE k.tanggal >= ? AND k.tanggal <= ?
+     WHERE k.tanggal >= ? AND k.tanggal < ?
      ORDER BY k.tanggal ASC`,
     [from, to],
   );
@@ -338,7 +335,7 @@ async function queryPengeluaran(from: string, to: string): Promise<PengeluaranRo
     `SELECT e.no_pengeluaran, DATE_FORMAT(e.tanggal, '%Y-%m-%d') AS tanggal,
             e.keterangan, e.jumlah
      FROM pengeluaran e
-     WHERE e.tanggal >= ? AND e.tanggal <= ?
+     WHERE e.tanggal >= ? AND e.tanggal < ?
      ORDER BY e.tanggal ASC, e.id ASC`,
     [from, to],
   );
@@ -354,7 +351,7 @@ async function queryModalAwal(to: string): Promise<ModalAwalRow2[]> {
   const { rows } = await query<ModalAwalRow2[]>(
     `SELECT DATE_FORMAT(m.tanggal, '%Y-%m-%d') AS tanggal, m.keterangan, m.jumlah
      FROM modal_awal m
-     WHERE m.tanggal <= ?
+     WHERE m.tanggal < ?
      ORDER BY m.tanggal ASC, m.id ASC`,
     [to],
   );
@@ -375,12 +372,12 @@ async function queryHutang(to: string): Promise<HutangRow2[]> {
             (SELECT COALESCE(SUM(b.biaya),0) FROM pembelian_item_bahan b
                JOIN pembelian_item pi ON pi.id = b.pembelian_item_id
               WHERE pi.pembelian_id = pb.id) AS biaya_repack,
-            COALESCE((SELECT SUM(x.jumlah) FROM pembelian_bayar x WHERE x.pembelian_id = pb.id), 0) AS total_dibayar
+            COALESCE((SELECT SUM(x.jumlah) FROM pembelian_bayar x WHERE x.pembelian_id = pb.id AND x.created_at < ?), 0) AS total_dibayar
      FROM pembelian pb
      LEFT JOIN supplier s ON s.id = pb.supplier_id
-     WHERE pb.metode_bayar = 'Kredit' AND pb.tanggal <= ?
+     WHERE pb.metode_bayar = 'Kredit' AND pb.tanggal < ?
      ORDER BY pb.tanggal ASC, pb.id ASC`,
-    [to],
+    [to, to],
   );
   return rows;
 }
@@ -392,13 +389,15 @@ async function queryHutang(to: string): Promise<HutangRow2[]> {
  */
 async function queryPiutang(to: string): Promise<PiutangRow2[]> {
   const { rows } = await query<PiutangRow2[]>(
-    `SELECT p.no_pesanan, p.created_at, pg.nama AS nama_pelanggan, p.total,
-            COALESCE((SELECT SUM(k.jumlah) FROM kredit_pembayaran k WHERE k.pesanan_id = p.id), 0) AS total_dibayar
+    `SELECT p.no_pesanan, p.created_at, pg.nama AS nama_pelanggan,
+            GREATEST(0, p.total - COALESCE((SELECT SUM(ri.subtotal) FROM retur_pesanan rp
+              JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id AND rp.created_at < ?), 0)) AS total,
+            COALESCE((SELECT SUM(k.jumlah) FROM kredit_pembayaran k WHERE k.pesanan_id = p.id AND k.created_at < ?), 0) AS total_dibayar
      FROM pesanan p
      LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
-     WHERE p.metode_bayar LIKE 'Kredit%' AND p.status <> 'Dibatalkan' AND p.created_at <= ?
+     WHERE p.metode_bayar LIKE 'Kredit%' AND p.status <> 'Dibatalkan' AND p.created_at < ?
      ORDER BY p.created_at ASC, p.id ASC`,
-    [to],
+    [to, to, to],
   );
   return rows;
 }
@@ -407,9 +406,8 @@ async function queryPiutang(to: string): Promise<PiutangRow2[]> {
 function toPembelianRow(pb: PembelianRow2): LaporanPembelianRow {
   const subtotalItems = Number(pb.subtotal_total);
   const biayaRepack = Number(pb.biaya_repack ?? 0);
-  const totalPembelian = Math.round((subtotalItems + biayaRepack) * 100) / 100;
   const ppn = Number(pb.ppn);
-  const grandTotal = totalPembelian + Math.round(totalPembelian * ppn) / 100;
+  const { totalPembelian, grandTotal } = hitungTotalPembelian({ subtotal: subtotalItems, biayaRepack, ppn });
   return {
     noPembelian: pb.no_pembelian,
     tanggal: iso(pb.tanggal),
@@ -467,8 +465,8 @@ export async function generateLaporan(params: LaporanParamsInput): Promise<Lapor
     metodeBayar: p.metode_bayar,
     subtotal: Number(p.subtotal),
     diskon: Number(p.diskon_amount),
-    // Retur memotong nilai penjualan (retur semua = 0). Pesanan Dibatalkan/Dikembalikan sudah dikecualikan query.
-    total: Number(p.total) - Number(p.nilai_retur ?? 0),
+    // Retur memotong nilai penjualan (retur semua = 0). Pesanan dibatalkan dikecualikan.
+    total: Math.max(0, Number(p.total) - Number(p.nilai_retur ?? 0)),
   }));
 
   // Rincian pembelian.
@@ -551,7 +549,7 @@ export async function generateLaporan(params: LaporanParamsInput): Promise<Lapor
   // Penjualan kredit ikut Pemasukan & pembelian tempo ikut Pengeluaran, maka
   // hutang/piutang TIDAK dihitung ulang di sini (lihat `hitungAset`).
   const totalPemasukanKumulatif = round2(
-    pesananKumulatif.reduce((s, p) => s + (Number(p.total) - Number(p.nilai_retur ?? 0)), 0) +
+    pesananKumulatif.reduce((s, p) => s + (Math.max(0, Number(p.total) - Number(p.nilai_retur ?? 0))), 0) +
     pesananKumulatif.reduce((s, p) => s + (p.cash_in == null ? 0 : Number(p.cash_in)), 0),
   );
   const totalPembelianKumulatif = pembelianKumulatif.map(toPembelianRow).reduce((s, pb) => s + pb.grandTotal, 0);

@@ -1,34 +1,19 @@
 "use client";
+import { usePemuatan } from "./usePemuatan";
+import NextImage from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AdminSidebar from "./AdminSidebar";
 import Modal from "./Modal";
 import { ApiClientError } from "@/lib/api-client";
-import {
-  bulkUpsertProduk,
-  createProduk,
-  deleteProduk,
-  formatRupiah,
-  listProduk,
-  renderBarcode,
-  updateProduk,
-  updateProdukStatus,
-} from "@/lib/product-api";
+import { createProduk, deleteProduk, formatRupiah, listProduk, updateProduk, updateProdukStatus } from "@/lib/product-api";
 import { useReferenceLists } from "./useReferenceLists";
-import { statusToIsActive, STATUS_HEADER_ALIASES } from "./BulkUploadReference";
-import type {
-  CreateProdukInput,
-  KategoriDTO,
-  MerkDTO,
-  ProdukDTO,
-  ProdukSatuanDTO,
-  SatuanDTO,
-} from "@/lib/product-types";
-import {
-  Search, ArrowUpDown, ArrowUp, ArrowDown,
-  X, ChevronLeft, ChevronRight, Package, Plus,
-  Upload, Edit, CheckSquare, Square,
-  ChevronDown, Trash2, AlertTriangle, Image as ImageIcon, Barcode, Printer, Download
-} from "lucide-react";
+import type { KategoriDTO, MerkDTO, ProdukDTO, ProdukSatuanDTO, SatuanDTO } from "@/lib/product-types";
+import { Search, ArrowUpDown, ArrowUp, ArrowDown, X, ChevronLeft, ChevronRight, Package, Plus, Upload, Edit, CheckSquare, Square, ChevronDown, Trash2, AlertTriangle, Image as ImageIcon, Barcode, Download } from "lucide-react";
+import dynamic from "next/dynamic";
+
+const ProdukBulkUploadModal = dynamic(() => import("./ProdukBulkUploadModal"));
+
+const BarcodePrintModal = dynamic(() => import("./BarcodePrintModal"));
 
 type SortField = "sku" | "nama" | "status";
 type SortDirection = "asc" | "desc" | null;
@@ -127,7 +112,7 @@ function SatuanRowEditor({
                     value={row.kodeItem}
                     onChange={(e) => updateRow(index, { kodeItem: e.target.value })}
                     className="w-full px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                    style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                    style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                   />
                 </div>
                 <div>
@@ -140,7 +125,7 @@ function SatuanRowEditor({
                     value={row.harga || ""}
                     onChange={(e) => updateRow(index, { harga: e.target.value === "" ? 0 : Number(e.target.value) })}
                     className="w-full px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-                    style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+                    style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
                   />
                 </div>
               </div>
@@ -166,7 +151,7 @@ function SatuanRowEditor({
               backgroundRepeat: 'no-repeat',
               backgroundPosition: 'right 0.5rem center',
               backgroundSize: '1rem'
-            } as any}
+            }}
           >
             <option value="">Pilih Satuan</option>
             {satuanList.map((s) => (
@@ -179,7 +164,7 @@ function SatuanRowEditor({
             onChange={(e) => setNewKodeItem(e.target.value)}
             placeholder="Kode item"
             className="w-full px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-            style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+            style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
           />
           <input
             type="number"
@@ -188,7 +173,7 @@ function SatuanRowEditor({
             onChange={(e) => setNewHarga(e.target.value)}
             placeholder="Harga"
             className="w-full px-3 py-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
-            style={{ color: '#1a0408', '--tw-ring-color': '#27b446' } as any}
+            style={{ color: '#1a0408', '--tw-ring-color': '#27b446' }}
           />
         </div>
         {error && (
@@ -253,7 +238,7 @@ export default function Produk() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const load = useCallback(async () => {
+  const load = usePemuatan(useCallback(async (signal: AbortSignal) => {
     setLoading(true);
     setListError("");
     try {
@@ -264,6 +249,7 @@ export default function Produk() {
         sortBy: sortField ?? undefined,
         sortOrder: sortDirection === "desc" ? "desc" : "asc",
       });
+      if (signal.aborted) return;
       setProducts(result.items);
       setPagination((prev) => ({
         ...prev,
@@ -271,15 +257,12 @@ export default function Produk() {
         totalPages: result.pagination.totalPages,
       }));
     } catch (err) {
+      if (signal.aborted) return;
       setListError(err instanceof ApiClientError ? err.message : "Gagal memuat data produk.");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [debouncedSearch, sortField, sortDirection, pagination.page, pagination.pageSize]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  }, [debouncedSearch, sortField, sortDirection, pagination.page, pagination.pageSize]));
 
   const handleSort = (field: SortField) => {
     setPagination((prev) => ({ ...prev, page: 1 }));
@@ -511,7 +494,7 @@ export default function Produk() {
                   style={{
                     color: '#1a0408',
                     '--tw-ring-color': '#27b446'
-                  } as any}
+                  }}
                 />
               </div>
             </div>
@@ -679,7 +662,7 @@ export default function Produk() {
                           >
                             <div className="w-12 h-12 rounded-lg overflow-hidden border border-gray-200 bg-gray-50 flex items-center justify-center">
                               {product.gambarUrl ? (
-                                <img
+                                <NextImage unoptimized width={48} height={48}
                                   src={product.gambarUrl}
                                   alt={product.nama}
                                   className="w-full h-full object-cover"
@@ -789,7 +772,7 @@ export default function Produk() {
                         style={{
                           color: '#1a0408',
                           '--tw-ring-color': '#27b446'
-                        } as any}
+                        }}
                       >
                         <option value={10}>10</option>
                         <option value={25}>25</option>
@@ -916,13 +899,14 @@ export default function Produk() {
 
       {printingProduct && (
         <BarcodePrintModal
+          key={printingProduct.sku}
           product={printingProduct}
           onClose={() => setPrintingProduct(null)}
         />
       )}
 
       {showBulkUploadModal && (
-        <BulkUploadModal
+        <ProdukBulkUploadModal
           onClose={() => setShowBulkUploadModal(false)}
           onDone={() => void load()}
           satuanList={satuanList}
@@ -986,7 +970,7 @@ function ProductDetailModal({ product, onClose, onStatusChange }: ProductDetailM
           <div className="mb-6 flex justify-center">
             <div className="w-64 h-64 rounded-2xl overflow-hidden border-2 border-gray-200 bg-gray-50 flex items-center justify-center">
               {product.gambarUrl ? (
-                <img
+                <NextImage unoptimized width={256} height={256}
                   src={product.gambarUrl}
                   alt={product.nama}
                   className="w-full h-full object-cover"
@@ -1085,7 +1069,7 @@ function ProductDetailModal({ product, onClose, onStatusChange }: ProductDetailM
                       backgroundRepeat: 'no-repeat',
                       backgroundPosition: 'right 0.75rem center',
                       backgroundSize: '1rem'
-                    } as any}
+                    }}
                   >
                     <option value="active">Aktif</option>
                     <option value="inactive">Tidak Aktif</option>
@@ -1296,7 +1280,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
                 style={{
                   color: '#1a0408',
                   '--tw-ring-color': '#27b446'
-                } as any}
+                }}
               />
               {errors.sku && (
                 <p className="text-sm mt-1" style={{ color: '#e40b18' }}>{errors.sku}</p>
@@ -1319,7 +1303,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
                   backgroundRepeat: 'no-repeat',
                   backgroundPosition: 'right 0.75rem center',
                   backgroundSize: '1rem'
-                } as any}
+                }}
               >
                 <option value="">Pilih Kategori</option>
                 {kategoriList.map((kategori) => (
@@ -1345,7 +1329,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
                 style={{
                   color: '#1a0408',
                   '--tw-ring-color': '#27b446'
-                } as any}
+                }}
               />
               {errors.name && (
                 <p className="text-sm mt-1" style={{ color: '#e40b18' }}>{errors.name}</p>
@@ -1368,7 +1352,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
                   backgroundRepeat: 'no-repeat',
                   backgroundPosition: 'right 0.75rem center',
                   backgroundSize: '1rem'
-                } as any}
+                }}
               >
                 <option value="">Pilih Merk</option>
                 {merkList.map((merk) => (
@@ -1396,7 +1380,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
                   backgroundRepeat: 'no-repeat',
                   backgroundPosition: 'right 0.75rem center',
                   backgroundSize: '1rem'
-                } as any}
+                }}
               >
                 <option value="active">Aktif</option>
                 <option value="inactive">Tidak Aktif</option>
@@ -1411,7 +1395,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
               <div className="flex items-start gap-4">
                 {imagePreview && (
                   <div className="w-32 h-32 rounded-lg overflow-hidden border-2 border-gray-200 flex items-center justify-center flex-shrink-0">
-                    <img src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
+                    <NextImage unoptimized width={128} height={128} src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
                   </div>
                 )}
                 <div className="flex-1">
@@ -1479,7 +1463,7 @@ function AddProductManualModal({ onClose, onAdd, satuanList, merkList, kategoriL
                 style={{
                   color: '#1a0408',
                   '--tw-ring-color': '#27b446'
-                } as any}
+                }}
               />
               {errors.description && (
                 <p className="text-sm mt-1" style={{ color: '#e40b18' }}>{errors.description}</p>
@@ -1657,7 +1641,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
                 style={{
                   color: '#1a0408',
                   '--tw-ring-color': '#27b446'
-                } as any}
+                }}
               />
               {errors.sku && (
                 <p className="text-sm mt-1" style={{ color: '#e40b18' }}>{errors.sku}</p>
@@ -1680,7 +1664,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
                   backgroundRepeat: 'no-repeat',
                   backgroundPosition: 'right 0.75rem center',
                   backgroundSize: '1rem'
-                } as any}
+                }}
               >
                 <option value="">Pilih Merk</option>
                 {merkList.map((merk) => (
@@ -1708,7 +1692,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
                   backgroundRepeat: 'no-repeat',
                   backgroundPosition: 'right 0.75rem center',
                   backgroundSize: '1rem'
-                } as any}
+                }}
               >
                 <option value="">Pilih Kategori</option>
                 {kategoriList.map((kategori) => (
@@ -1734,7 +1718,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
                 style={{
                   color: '#1a0408',
                   '--tw-ring-color': '#27b446'
-                } as any}
+                }}
               />
               {errors.name && (
                 <p className="text-sm mt-1" style={{ color: '#e40b18' }}>{errors.name}</p>
@@ -1773,7 +1757,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
                   backgroundRepeat: 'no-repeat',
                   backgroundPosition: 'right 0.75rem center',
                   backgroundSize: '1rem'
-                } as any}
+                }}
               >
                 <option value="active">Aktif</option>
                 <option value="inactive">Tidak Aktif</option>
@@ -1788,7 +1772,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
               <div className="flex items-start gap-4">
                 {imagePreview && (
                   <div className="w-32 h-32 rounded-lg overflow-hidden border-2 border-gray-200 flex items-center justify-center flex-shrink-0">
-                    <img src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
+                    <NextImage unoptimized width={128} height={128} src={imagePreview} alt="Preview" className="w-full h-full object-cover" />
                   </div>
                 )}
                 <div className="flex-1">
@@ -1840,7 +1824,7 @@ function EditProductModal({ product, onClose, onSave, satuanList, merkList, kate
                 style={{
                   color: '#1a0408',
                   '--tw-ring-color': '#27b446'
-                } as any}
+                }}
               />
               {errors.description && (
                 <p className="text-sm mt-1" style={{ color: '#e40b18' }}>{errors.description}</p>
@@ -1956,541 +1940,6 @@ function DeleteConfirmModal({ product, onClose, onConfirm }: DeleteConfirmModalP
             style={{ backgroundColor: '#e40b18' }}
           >
             {deleting ? "Menghapus..." : "Ya, Hapus"}
-          </button>
-        </div>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Barcode Print Modal — label mengikuti contoh (nama produk di atas, barcode
-// di tengah, kode item + satuan, harga besar di bawah).
-// ---------------------------------------------------------------------------
-
-function BarcodeLabelCard({
-  nama,
-  satuanNama,
-  kodeItem,
-  harga,
-  barcodeUrl,
-}: {
-  nama: string;
-  satuanNama: string;
-  kodeItem: string;
-  harga: number;
-  barcodeUrl: string;
-}) {
-  return (
-    <div
-      className="barcode-label"
-      style={{
-        width: 220,
-        border: '1px solid #000',
-        borderRadius: 6,
-        padding: '10px 10px 8px',
-        textAlign: 'center',
-        backgroundColor: '#fff',
-        pageBreakInside: 'avoid'
-      }}
-    >
-      <p style={{ fontSize: 11, fontWeight: 600, color: '#000', lineHeight: 1.25, margin: '0 0 6px' }}>{nama}</p>
-      <img src={barcodeUrl} alt={`Barcode ${kodeItem}`} style={{ width: '100%', height: 42, objectFit: 'contain', display: 'block' }} />
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'center', gap: 6, marginTop: 4 }}>
-        <span style={{ fontSize: 13, fontWeight: 700, color: '#000', fontFamily: 'monospace' }}>{kodeItem}</span>
-        <span style={{ fontSize: 9, fontWeight: 500, color: '#000' }}>{satuanNama}</span>
-      </div>
-      <p style={{ fontSize: 17, fontWeight: 800, color: '#000', margin: '2px 0 0' }}>{formatRupiah(harga)}</p>
-    </div>
-  );
-}
-
-function BarcodePrintModal({ product, onClose }: { product: ProdukDTO; onClose: () => void }) {
-  const [barcodes, setBarcodes] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError("");
-    (async () => {
-      try {
-        // Independent barcode renders — run in parallel.
-        const entries = await Promise.all(
-          (product.satuan ?? []).map(async (s) => {
-            const res = await renderBarcode(s.kodeItem, "CODE128", false);
-            return [s.kodeItem, res.dataUrl] as const;
-          }),
-        );
-        if (!cancelled) setBarcodes(Object.fromEntries(entries));
-      } catch (err) {
-        if (!cancelled) setError(err instanceof ApiClientError ? err.message : "Gagal membuat barcode.");
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [product]);
-
-  const satuanNama = (kode: string) => product.satuan.find((s) => s.satuanKode === kode)?.satuanNama ?? kode;
-
-  return (
-    <Modal onClose={onClose} className="bg-white rounded-2xl w-full max-w-3xl mx-4 max-h-[90vh] overflow-hidden shadow-2xl">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-          <div>
-            <h2 style={{ color: '#000000' }}>Cetak Barcode</h2>
-            <p style={{ color: '#27b446' }}>{product.sku} — {product.nama}</p>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
-            style={{ color: '#1a0408' }}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="overflow-y-auto max-h-[calc(90vh-160px)] px-6 py-4">
-          {loading ? (
-            <div className="py-12 text-center">
-              <p style={{ color: '#1a0408', opacity: 0.6 }}>Membuat barcode...</p>
-            </div>
-          ) : error ? (
-            <div className="p-4 rounded-lg" style={{ backgroundColor: '#fee2e2', color: '#991b1b' }}>
-              <p className="text-sm">⚠ {error}</p>
-            </div>
-          ) : (product.satuan ?? []).length === 0 ? (
-            <div className="py-12 text-center">
-              <p style={{ color: '#1a0408', opacity: 0.6 }}>Produk ini belum memiliki satuan/kode item.</p>
-            </div>
-          ) : (
-            <>
-              <p className="text-sm mb-4" style={{ color: '#1a0408', opacity: 0.6 }}>
-                Preview label — hanya area label yang akan tercetak.
-              </p>
-              <div className="barcode-print-area grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}>
-                {(product.satuan ?? []).map((s) => (
-                  <BarcodeLabelCard
-                    key={s.satuanKode}
-                    nama={product.nama}
-                    satuanNama={satuanNama(s.satuanKode)}
-                    kodeItem={s.kodeItem}
-                    harga={Number(s.harga)}
-                    barcodeUrl={barcodes[s.kodeItem] ?? ""}
-                  />
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
-          <button
-            onClick={onClose}
-            className="flex-1 py-3 rounded-lg border transition-colors"
-            style={{
-              borderColor: '#e40b18',
-              color: '#e40b18'
-            }}
-          >
-            Tutup
-          </button>
-          <button
-            onClick={() => window.print()}
-            disabled={loading || !!error || (product.satuan ?? []).length === 0}
-            className="flex-1 py-3 rounded-lg text-white transition-opacity hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-            style={{ backgroundColor: '#27b446' }}
-          >
-            <Printer className="w-4 h-4" />
-            Cetak
-          </button>
-        </div>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Bulk Upload Modal — parsing CSV nyata lalu membuat produk via API.
-// ---------------------------------------------------------------------------
-
-interface BulkUploadModalProps {
-  onClose: () => void;
-  onDone: () => void;
-  satuanList: SatuanDTO[];
-  merkList: MerkDTO[];
-  kategoriList: KategoriDTO[];
-}
-
-/** Minimal CSV parser — handles double-quoted fields. */
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n" || ch === "\r") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(field);
-      field = "";
-      if (row.some((c) => c.trim() !== "")) rows.push(row);
-      row = [];
-    } else {
-      field += ch;
-    }
-  }
-  row.push(field);
-  if (row.some((c) => c.trim() !== "")) rows.push(row);
-  return rows;
-}
-
-function BulkUploadModal({ onClose, onDone, satuanList, merkList, kategoriList }: BulkUploadModalProps) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [error, setError] = useState("");
-  const [processing, setProcessing] = useState(false);
-  const [result, setResult] = useState<{ success: number; failures: { row: number; sku: string; message: string }[] } | null>(null);
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    setError("");
-    setResult(null);
-
-    if (!file) return;
-
-    if (!file.name.endsWith('.csv') && !file.name.endsWith('.xlsx')) {
-      setError("Format file tidak valid. Gunakan CSV (XLSX belum didukung).");
-      return;
-    }
-
-    if (file.size > 10 * 1024 * 1024) {
-      setError("Ukuran file maksimal 10MB");
-      return;
-    }
-
-    setSelectedFile(file);
-  };
-
-  const handleUpload = async () => {
-    if (!selectedFile) {
-      setError("Pilih file terlebih dahulu");
-      return;
-    }
-    if (!fileInputRef.current) return;
-
-    setProcessing(true);
-    setError("");
-    setResult(null);
-
-    try {
-      const text = await selectedFile.text();
-      const rows = parseCsv(text);
-      if (rows.length < 2) {
-        setError("File kosong atau tidak memiliki baris data.");
-        return;
-      }
-
-      const header = rows[0].map((h) => h.trim().toLowerCase());
-      const idx = {
-        sku: header.indexOf("sku"),
-        nama: header.indexOf("nama produk"),
-        merk: header.indexOf("merk"),
-        kategori: header.indexOf("kategori"),
-        satuan: header.indexOf("satuan"),
-        kodeItem: header.indexOf("kode item"),
-        harga: header.indexOf("harga"),
-        status: STATUS_HEADER_ALIASES.map((n) => header.indexOf(n)).find((i) => i >= 0) ?? -1,
-        deskripsi: header.indexOf("deskripsi"),
-        gambar: header.indexOf("url gambar"),
-      };
-      if (idx.sku < 0 || idx.nama < 0) {
-        setError("Kolom wajib 'SKU' dan 'Nama Produk' tidak ditemukan di baris header.");
-        return;
-      }
-
-      const failures: { row: number; sku: string; message: string }[] = [];
-      let success = 0;
-      // Kelompokkan baris per SKU agar produk multi-satuan (beberapa baris CSV
-      // dengan SKU sama) dikirim sebagai SATU payload — konsisten dengan create
-      // manual yang menerima array satuan.
-      const grouped = new Map<
-        string,
-        CreateProdukInput & { _nama: string }
-      >();
-
-      for (let i = 1; i < rows.length; i++) {
-        const r = rows[i];
-        const get = (col: number) => (col >= 0 ? (r[col] ?? "").trim() : "");
-
-        const sku = get(idx.sku);
-        const nama = get(idx.nama);
-        if (!sku || !nama) {
-          failures.push({ row: i + 1, sku, message: "SKU dan Nama Produk wajib diisi." });
-          continue;
-        }
-
-        const merkNama = get(idx.merk);
-        const kategoriNama = get(idx.kategori);
-        const satuanNama = get(idx.satuan);
-        const kodeItem = get(idx.kodeItem);
-        const harga = Number(get(idx.harga));
-
-        const merk = merkList.find((m) => m.nama.toLowerCase() === merkNama.toLowerCase());
-        const kategori = kategoriList.find((k) => k.nama.toLowerCase() === kategoriNama.toLowerCase());
-        const satuan = satuanList.find((s) => s.nama.toLowerCase() === satuanNama.toLowerCase());
-
-        if (!merk || !kategori || !satuan) {
-          failures.push({ row: i + 1, sku, message: "Merk, Kategori, atau Satuan tidak ditemukan di master data." });
-          continue;
-        }
-        if (!kodeItem || !Number.isFinite(harga) || harga <= 0) {
-          failures.push({ row: i + 1, sku, message: "Kode item dan harga (angka > 0) wajib diisi." });
-          continue;
-        }
-
-        // Kolom OPSIONAL status → status produk; 'tidak aktif' tetap dikenali
-        // utk kompatibilitas. Kosong/tak dikenal → field tidak dikirim
-        // (default server = aktif).
-        const statusRaw = get(idx.status);
-        const isActiveVal = statusToIsActive(statusRaw);
-        const status =
-          isActiveVal === false || statusRaw.trim().toLowerCase() === "tidak aktif"
-            ? "inactive" as const
-            : isActiveVal === true
-              ? "active" as const
-              : undefined;
-
-        const existing = grouped.get(sku);
-        const satuanRow = { satuanKode: satuan.kode, kodeItem, harga };
-        if (existing) {
-          // Baris berikutnya utk SKU yang sama → tambahkan satuan ke produk tsb.
-          if (existing.satuan.some((s) => s.satuanKode === satuan.kode)) {
-            failures.push({ row: i + 1, sku, message: `Satuan "${satuanNama}" untuk SKU ini sudah diisi di baris sebelumnya.` });
-            continue;
-          }
-          existing.satuan.push(satuanRow);
-          existing._nama = nama;
-        } else {
-          grouped.set(sku, {
-            sku,
-            nama,
-            deskripsi: get(idx.deskripsi) || "",
-            gambarUrl: get(idx.gambar) || "",
-            kategoriKode: kategori.kode,
-            merkKode: merk.kode,
-            ...(status !== undefined ? { status } : {}),
-            satuan: [satuanRow],
-            _nama: nama,
-          });
-        }
-      }
-
-      const payload = [...grouped.values()].map(({ _nama, ...rest }) => rest);
-      if (payload.length === 0) {
-        setResult({ success: 0, failures });
-        return;
-      }
-
-      try {
-        // Upsert: SKU sudah ada → update, belum ada → create (server-side).
-        const res = await bulkUpsertProduk(payload);
-        success = res.success;
-        failures.push(...res.failures);
-      } catch (err) {
-        failures.push({
-          row: 1,
-          sku: "",
-          message: err instanceof ApiClientError ? err.message : "Gagal memproses bulk upload.",
-        });
-      }
-
-      setResult({ success, failures });
-      if (failures.length === 0) {
-        onDone();
-      }
-    } catch {
-      setError("Gagal membaca file. Pastikan file CSV valid.");
-    } finally {
-      setProcessing(false);
-    }
-  };
-
-  const handleDownloadSample = () => {
-    // Contoh memakai master data yang umum: Merk "Indomie Update", Kategori
-    // "Makanan & Minuman", Satuan "Lusin Besar"/"Dus" (sesuaikan bila berubah).
-    // Baris dengan SKU sama digabung menjadi satu produk multi-satuan.
-    const csvContent = [
-      "SKU,Nama Produk,Merk,Kategori,Satuan,Kode Item,Harga,Status,Deskripsi,URL Gambar",
-      "BRG-001,Contoh Produk,Indomie Update,Makanan & Minuman,Lusin Besar,BRG-001-003,100000,active,Contoh deskripsi,",
-      "BRG-001,Contoh Produk,Indomie Update,Makanan & Minuman,Dus,BRG-001-004,55000,active,Contoh deskripsi,",
-      "ind001,Indomie Goreng Spesial,Indomie Update,Makanan & Minuman,Dus,ind001-004,55500,Nonaktif,Update via bulk,",
-    ].join("\n");
-    const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'sample-produk.csv';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
-  };
-
-  return (
-    <Modal onClose={onClose} className="bg-white rounded-2xl w-full max-w-2xl mx-4 shadow-2xl">
-        {/* Header */}
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-          <div>
-            <h2 style={{ color: '#000000' }}>Upload Produk Bulk</h2>
-            <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-              Upload file CSV (maksimal 10MB)
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-2 rounded-lg hover:bg-gray-100 transition-colors"
-            style={{ color: '#1a0408' }}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Content */}
-        <div className="px-6 py-6">
-          {/* Upload Area */}
-          <div
-            className="border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors hover:border-opacity-100"
-            style={{ borderColor: 'rgba(39,180,70,0.5)' }}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <Upload className="w-16 h-16 mx-auto mb-4" style={{ color: '#27b446', opacity: 0.6 }} />
-            {selectedFile ? (
-              <div>
-                <p style={{ color: '#27b446' }}>
-                  ✓ {selectedFile.name}
-                </p>
-                <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-                  {(selectedFile.size / 1024).toFixed(2)} KB
-                </p>
-              </div>
-            ) : (
-              <div>
-                <p style={{ color: '#000000' }}>
-                  Klik untuk memilih file atau drag & drop
-                </p>
-                <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-                  CSV, maksimal 10MB
-                </p>
-              </div>
-            )}
-          </div>
-
-          {error && (
-            <div className="mt-4 px-4 py-3 rounded-lg" style={{ backgroundColor: '#fee2e2' }}>
-              <p style={{ color: '#e40b18' }}>⚠ {error}</p>
-            </div>
-          )}
-
-          {result && (
-            <div className="mt-4 p-4 rounded-lg" style={{ backgroundColor: 'rgba(39,180,70,0.08)', border: '1px solid rgba(39,180,70,0.25)' }}>
-              <p style={{ color: '#166534', fontWeight: 600 }}>
-                Berhasil: {result.success} produk
-              </p>
-              {result.failures.length > 0 && (
-                <div className="mt-2 max-h-40 overflow-y-auto">
-                  {result.failures.map((f, i) => (
-                    <p key={i} className="text-sm mt-1" style={{ color: '#991b1b' }}>
-                      Baris {f.row}{f.sku ? ` (${f.sku})` : ""}: {f.message}
-                    </p>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Info Template */}
-          <div className="mt-6 p-4 rounded-lg border border-gray-200" style={{ backgroundColor: '#f9fafb' }}>
-            <div className="flex items-center justify-between mb-2">
-              <p style={{ color: '#000000' }}>Format File:</p>
-              <button
-                onClick={handleDownloadSample}
-                className="text-sm px-3 py-1 rounded transition-colors"
-                style={{
-                  color: '#27b446',
-                  textDecoration: 'underline'
-                }}
-              >
-                Unduh Sample File
-              </button>
-            </div>
-            <p className="text-sm mb-2" style={{ color: '#1a0408', opacity: 0.7 }}>
-              File harus memiliki kolom berikut (sesuai urutan):
-            </p>
-            <div className="text-sm font-mono p-3 rounded border border-gray-300 bg-white" style={{ color: '#1a0408' }}>
-              SKU, Nama Produk, Merk, Kategori, Satuan, Kode Item, Harga, Status, Deskripsi, URL Gambar
-            </div>
-            <p className="text-sm mt-2" style={{ color: '#1a0408', opacity: 0.6 }}>
-              Format sama dengan tambah produk manual. Merk, Kategori, dan Satuan harus sudah ada di master data (Kelola Merk / Kategori / Satuan).
-            </p>
-            <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-              Kolom opsional: Status (Aktif/Nonaktif, default Aktif).
-            </p>
-            <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-              Upsert: bila SKU sudah ada, data produk diperbarui; bila belum ada, produk baru dibuat. Stok per satuan otomatis dibuat.
-            </p>
-            <p className="text-sm mt-1" style={{ color: '#1a0408', opacity: 0.6 }}>
-              Produk multi-satuan: tulis beberapa baris dengan SKU yang sama (satu baris per satuan).
-            </p>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap gap-3">
-          <button
-            onClick={onClose}
-            className="flex-1 py-3 rounded-lg border transition-colors"
-            style={{
-              borderColor: '#e40b18',
-              color: '#e40b18'
-            }}
-          >
-            Batal
-          </button>
-          <button
-            onClick={handleUpload}
-            disabled={!selectedFile || processing}
-            className="flex-1 py-3 rounded-lg text-white transition-opacity hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
-            style={{ backgroundColor: '#27b446' }}
-          >
-            {processing ? "Memproses..." : "Upload File"}
           </button>
         </div>
     </Modal>

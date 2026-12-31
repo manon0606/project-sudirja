@@ -4,7 +4,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
 import { query, execute, withTransaction } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { AdminProfile } from "@/lib/auth-types";
 
 // ---------------------------------------------------------------------------
@@ -141,7 +141,7 @@ const ADMIN_COLUMNS = `id, username, email, password_hash, full_name, role, is_a
 
 export function toProfile(
   admin: DbAdmin,
-  access: { role: string; roleLabel: string; permissions: string[]; isSuperadmin: boolean } = { role: "superadmin", roleLabel: "Super Admin", permissions: [], isSuperadmin: true },
+  access: { role: string; roleLabel: string; permissions: string[]; isSuperadmin: boolean },
 ): AdminProfile {
   return {
     id: admin.id,
@@ -177,16 +177,35 @@ export async function createAdmin(input: {
   email: string;
   passwordHash: string;
   fullName: string;
-}): Promise<DbAdmin> {
-  const result = await execute(
-    `INSERT INTO admins (username, email, password_hash, full_name, role, is_active)
-     VALUES (?, ?, ?, ?, 'manajemen', 1)`,
-    [input.username, input.email, input.passwordHash, input.fullName],
-  );
-  const { rows } = await query<DbAdmin[]>(`SELECT ${ADMIN_COLUMNS} FROM admins WHERE id = ?`, [
-    result.insertId,
-  ]);
-  return rows[0];
+}, firstOnly: boolean): Promise<DbAdmin | null> {
+  return withTransaction(async (conn) => {
+    // Serialisasi bootstrap melalui role sistem yang wajib sudah di-seed.
+    const [roles] = await conn.query<RowDataPacket[]>(
+      "SELECT name FROM roles WHERE name = 'superadmin' FOR UPDATE",
+    );
+    if (!roles.length) throw new Error("Role superadmin belum tersedia.");
+    if (firstOnly) {
+      const [existing] = await conn.query<RowDataPacket[]>("SELECT id FROM admins LIMIT 1 FOR UPDATE");
+      if (existing.length) return null;
+    }
+    const [result] = await conn.query<ResultSetHeader>(
+      `INSERT INTO admins (username, email, password_hash, full_name, role, is_active)
+       VALUES (?, ?, ?, ?, 'manajemen', 1)`,
+      [input.username, input.email, input.passwordHash, input.fullName],
+    );
+    await conn.query(
+      `INSERT INTO users (admin_id, username, full_name, role, phone, email, is_active)
+       VALUES (?, ?, ?, 'superadmin', NULL, ?, 1)`,
+      [result.insertId, input.username, input.fullName, input.email],
+    );
+    const [rows] = await conn.query<RowDataPacket[]>(`SELECT ${ADMIN_COLUMNS} FROM admins WHERE id = ?`, [result.insertId]);
+    return rows[0] as DbAdmin;
+  });
+}
+
+export function validBootstrapToken(value: string | null): boolean {
+  const expected = process.env.SUDIRJA_BOOTSTRAP_TOKEN;
+  return !!expected && expected.length >= 32 && !!value && constantTimeEquals(expected, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -266,9 +285,7 @@ export async function setSessionCookie(token: string, expiresAt: Date): Promise<
   store.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "lax",
-    // Local dev runs on http://localhost — secure would break the login flow.
-    // Flip to true (or derive from protocol) when deploying behind HTTPS.
-    secure: false,
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     expires: expiresAt,
   });
@@ -279,7 +296,7 @@ export async function clearSessionCookie(): Promise<void> {
   store.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: false,
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: 0,
   });
@@ -313,22 +330,18 @@ interface UserAccessRow extends RowDataPacket {
   permissions: string | null;
 }
 
-/**
- * Resolve akses (role + permissions) untuk seorang admin dari user profil
- * terkait (users.admin_id → admins.id). Bila admin belum punya user terkait,
- * fallback: role lama admins ('superadmin'/'manajemen') dengan akses penuh.
- */
+/** Hanya profil aktif dengan role terdaftar yang boleh memperoleh sesi. */
 export async function resolveAdminAccess(admin: DbAdmin): Promise<{
   role: string;
   roleLabel: string;
   permissions: string[];
   isSuperadmin: boolean;
-}> {
+} | null> {
   const { rows } = await query<UserAccessRow[]>(
     `SELECT u.role, COALESCE(r.label, u.role) AS role_label, r.permissions
      FROM users u
-     LEFT JOIN roles r ON r.name = u.role
-     WHERE u.admin_id = ? LIMIT 1`,
+     JOIN roles r ON r.name = u.role
+     WHERE u.admin_id = ? AND u.is_active = 1 LIMIT 1`,
     [admin.id],
   );
   const row = rows[0];
@@ -341,8 +354,7 @@ export async function resolveAdminAccess(admin: DbAdmin): Promise<{
       isSuperadmin: row.role === "superadmin",
     };
   }
-  // Fallback untuk admin tanpa user profil — akses penuh.
-  return { role: "superadmin", roleLabel: "Super Admin", permissions: [], isSuperadmin: true };
+  return null;
 }
 
 export async function getCurrentAdmin(): Promise<CurrentAdmin | null> {
@@ -351,7 +363,7 @@ export async function getCurrentAdmin(): Promise<CurrentAdmin | null> {
   const admin = await getSessionAdmin(token);
   if (!admin) return null;
   const access = await resolveAdminAccess(admin);
-  return { admin, token, ...access };
+  return access ? { admin, token, ...access } : null;
 }
 
 // Re-exported for tests/tools that need constant-time comparison.

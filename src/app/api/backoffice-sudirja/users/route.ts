@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, adminDenganIzin, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createUser, listUsers, mapUserMutationError, parseUserListParams, validateCreate } from "@/lib/user-service";
 import type { CreateUserInput } from "@/lib/user-types";
 
@@ -15,8 +15,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const tolak = await tolakTanpaIzin(["user"]);
-  if (tolak) return tolak;
+  const access = await adminDenganIzin("user");
+  if ("error" in access) return access.error;
+  const { admin } = access;
   let body: unknown;
   try {
     body = await request.json();
@@ -28,7 +29,7 @@ export async function POST(request: NextRequest) {
     return fail(422, "VALIDATION_ERROR", "Data user tidak valid.", parsed.details);
   }
   try {
-    return ok(await createUser(parsed.data as CreateUserInput), { status: 201 });
+    return ok(await createUser(parsed.data as CreateUserInput, admin.isSuperadmin), { status: 201 });
   } catch (e) {
     const terpetakan = mapUserMutationError(e);
     if (terpetakan) return fail(terpetakan.status, terpetakan.code, terpetakan.message);

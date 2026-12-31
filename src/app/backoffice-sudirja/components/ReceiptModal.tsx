@@ -1,74 +1,22 @@
 "use client";
 import { Printer, CheckCircle } from "lucide-react";
+import { createPortal } from "react-dom";
 import Modal from "./Modal";
-
-interface ReceiptItem {
-  name: string;
-  price: number;
-  quantity: number;
-}
+import { fmtWib } from "@/lib/date-utils";
+import type { PesananDTO } from "@/lib/pesanan-types";
 
 interface ReceiptModalProps {
-  isOpen: boolean;
+  order: PesananDTO;
   onClose: () => void;
-  items: ReceiptItem[];
-  subtotal: number;
-  discountAmount: number;
-  discountLabel?: string;
-  total: number;
-  paymentMethod: string;
-  kreditPeriod?: string;
-  cashPaid?: number;
-  transactionId?: string;
-  cashierName?: string;
-  storeName?: string;
 }
 
-export default function ReceiptModal({
-  isOpen,
-  onClose,
-  items,
-  subtotal,
-  discountAmount,
-  discountLabel,
-  total,
-  paymentMethod,
-  kreditPeriod,
-  cashPaid,
-  transactionId,
-  cashierName,
-  storeName = "Supermarket Segar",
-}: ReceiptModalProps) {
-  if (!isOpen) return null;
+export default function ReceiptModal({ order, onClose }: ReceiptModalProps) {
+  const { items, subtotal, diskonAmount: discountAmount, total, kasirNama: cashierName,
+    uangDiterima: cashPaid, kembalian: change } = order;
 
-  const now = new Date();
-  const dateStr = now.toLocaleDateString("id-ID", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
-  const timeStr = now.toLocaleTimeString("id-ID", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-
-  const change = cashPaid != null ? cashPaid - total : null;
-
-  const paymentLabel =
-    paymentMethod === "cash" || paymentMethod === "Tunai"
-      ? "Tunai"
-      : paymentMethod === "qris" || paymentMethod === "QRIS"
-      ? "QRIS"
-      : paymentMethod === "transfer" || paymentMethod === "Bank Transfer"
-      ? "Transfer Bank"
-      : paymentMethod === "kredit" || paymentMethod === "Kredit"
-      ? `Kredit${kreditPeriod ? ` — ${kreditPeriod}` : ""}`
-      : paymentMethod;
-
-  return (
-    <Modal onClose={onClose} className="bg-white rounded-2xl shadow-2xl w-full mx-4 overflow-hidden flex flex-col max-w-[480px] max-h-[90vh]">
+  return createPortal(
+    <div className="receipt-root">
+      <Modal onClose={onClose} className="bg-white rounded-2xl shadow-2xl w-full mx-4 overflow-hidden flex flex-col max-w-[480px] max-h-[90vh]">
         {/* Header strip */}
         <div className="px-6 pt-6 pb-5 text-center" style={{ backgroundColor: "#27b446" }}>
           <div className="flex items-center justify-center gap-2 mb-1">
@@ -78,7 +26,7 @@ export default function ReceiptModal({
             </span>
           </div>
           <p className="text-white" style={{ opacity: 0.85, fontSize: "13px" }}>
-            {storeName}
+            Toko Sudirja
           </p>
         </div>
 
@@ -94,15 +42,15 @@ export default function ReceiptModal({
                 No. Transaksi
               </p>
               <p style={{ color: "#000000", fontSize: "13px", fontWeight: 600 }}>
-                {transactionId || `TRX-${now.getTime().toString().slice(-8)}`}
+                {order.noPesanan}
               </p>
             </div>
             <div className="text-right">
               <p className="text-xs" style={{ color: "#1a0408", opacity: 0.5 }}>
-                {dateStr}
+                {fmtWib(order.createdAt, "EEEE, d MMMM yyyy")}
               </p>
               <p className="text-xs" style={{ color: "#1a0408", opacity: 0.5 }}>
-                {timeStr}
+                {fmtWib(order.createdAt, "HH:mm:ss")} WIB
               </p>
               {cashierName && (
                 <p className="text-xs mt-0.5" style={{ color: "#1a0408", opacity: 0.5 }}>
@@ -118,24 +66,24 @@ export default function ReceiptModal({
               Daftar Belanja
             </p>
             <div className="space-y-3">
-              {items.map((item, idx) => (
-                <div key={idx} className="flex items-start justify-between gap-4">
+              {items.map((item) => (
+                <div key={item.id} className="flex items-start justify-between gap-4">
                   <div className="flex-1 min-w-0">
                     <p
                       className="truncate"
                       style={{ color: "#1a0408", fontSize: "14px" }}
                     >
-                      {item.name}
+                      {item.namaProduk}
                     </p>
                     <p className="text-xs mt-0.5" style={{ color: "#1a0408", opacity: 0.5 }}>
-                      {item.quantity} × Rp {item.price.toLocaleString("id-ID")}
+                      {item.qty} × Rp {item.harga.toLocaleString("id-ID")}
                     </p>
                   </div>
                   <p
                     className="flex-shrink-0"
                     style={{ color: "#000000", fontSize: "14px", fontWeight: 500 }}
                   >
-                    Rp {(item.price * item.quantity).toLocaleString("id-ID")}
+                    Rp {item.subtotal.toLocaleString("id-ID")}
                   </p>
                 </div>
               ))}
@@ -156,7 +104,7 @@ export default function ReceiptModal({
             {discountAmount > 0 && (
               <div className="flex justify-between items-center">
                 <span className="text-sm" style={{ color: "#1a0408", opacity: 0.7 }}>
-                  {discountLabel || "Diskon"}
+                  {order.voucher ? `Voucher (${order.voucher})` : "Diskon"}
                 </span>
                 <span className="text-sm" style={{ color: "#e40b18" }}>
                   − Rp {discountAmount.toLocaleString("id-ID")}
@@ -179,7 +127,7 @@ export default function ReceiptModal({
                 Metode Pembayaran
               </span>
               <span className="text-sm" style={{ color: "#000000", fontWeight: 500 }}>
-                {paymentLabel}
+                {order.metodeBayar}
               </span>
             </div>
 
@@ -209,9 +157,9 @@ export default function ReceiptModal({
         </div>
 
         {/* Footer actions */}
-        <div className="px-6 py-4 flex gap-3" style={{ borderTop: "1px solid #e5e7eb" }}>
+        <div className="px-6 py-4 flex gap-3 print:hidden" style={{ borderTop: "1px solid #e5e7eb" }}>
           <button
-            onClick={() => alert("Mencetak nota...")}
+            onClick={() => window.print()}
             className="flex-1 py-3 rounded-lg text-white flex items-center justify-center gap-2 transition-opacity hover:opacity-90"
             style={{ backgroundColor: "#27b446" }}
           >
@@ -226,6 +174,8 @@ export default function ReceiptModal({
             Selesai
           </button>
         </div>
-    </Modal>
+      </Modal>
+    </div>,
+    document.body,
   );
 }

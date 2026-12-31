@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
-import { ok, fail } from "@/lib/api-helpers";
-import { execute } from "@/lib/db";
+import { ok, fail, bacaSesi } from "@/lib/api-helpers";
 import {
+  validBootstrapToken,
   validateRegister,
   findAdminByUsername,
   findAdminByEmail,
@@ -20,6 +20,13 @@ function isUniqueViolation(error: unknown): error is { code: "ER_DUP_ENTRY"; mes
 }
 
 export async function POST(request: NextRequest) {
+  const sesi = await bacaSesi();
+  if ("error" in sesi) return sesi.error;
+  const current = sesi.admin;
+  if (current && !current.isSuperadmin) return fail(403, "UNAUTHORIZED", "Hanya superadmin yang boleh mendaftarkan admin.");
+  if (!current && !validBootstrapToken(request.headers.get("x-bootstrap-token"))) {
+    return fail(401, "UNAUTHORIZED", "Diperlukan sesi superadmin.");
+  }
   let body: unknown;
   try {
     body = await request.json();
@@ -51,16 +58,10 @@ export async function POST(request: NextRequest) {
       email: input.email,
       passwordHash: hashPassword(input.password),
       fullName: input.fullName,
-    });
-
-    // Relasi 1 admin = 1 user profil (role superadmin default → akses penuh).
-    await execute(
-      `INSERT INTO users (admin_id, username, full_name, role, phone, email, is_active)
-       VALUES (?, ?, ?, 'superadmin', NULL, ?, 1)`,
-      [admin.id, admin.username, admin.full_name, admin.email],
-    );
-
+    }, !current);
+    if (!admin) return fail(403, "UNAUTHORIZED", "Inisialisasi admin telah selesai.");
     const access = await resolveAdminAccess(admin);
+    if (!access) throw new Error("Profil admin tidak tersedia.");
     return ok({ admin: toProfile(admin, access) }, { status: 201 });
   } catch (error) {
     // Race guard: two concurrent registers hit the unique key.

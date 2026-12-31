@@ -50,11 +50,13 @@ test("aksi alih-kurir ditolak untuk status Terkirim, diizinkan selain itu", () =
 // (3) Aturan status_pembayaran
 // ---------------------------------------------------------------------------
 
-test("status_pembayaran awal: Tunai → Tagih di Tempat, selain itu Lunas", () => {
+test("status_pembayaran awal: Tunai → Tagih di Tempat, kredit mengikuti saldo", () => {
   assert.equal(statusPembayaranAwal("Tunai"), "Tagih di Tempat");
   assert.equal(statusPembayaranAwal("QRIS"), "Lunas");
   assert.equal(statusPembayaranAwal("Bank Transfer"), "Lunas");
-  assert.equal(statusPembayaranAwal("Kredit — Bayar Bulan Depan"), "Lunas");
+  assert.equal(statusPembayaranAwal("Kredit — Bayar Bulan Depan"), "Belum Lunas");
+  assert.equal(statusPembayaranAwal(" Kredit ", 0), "Lunas");
+  assert.equal(statusPembayaranSetelahAksi("Belum Lunas", "selesai"), "Belum Lunas");
 });
 
 test("aksi selesai mengubah status_pembayaran menjadi Lunas", () => {

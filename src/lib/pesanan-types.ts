@@ -67,6 +67,7 @@ export interface KurirDTO {
 }
 
 export interface PesananItemDTO {
+  selisihStok?: number;
   id: number;
   produkId: number | null;
   produkSatuanId: number | null;
@@ -90,6 +91,7 @@ export interface PelangganRingkas {
 }
 
 export interface PesananDTO {
+  riwayatRetur?: import("./retur-calculation").RiwayatRetur;
   id: number;
   noPesanan: string;
   asal: PesananAsal;
@@ -194,6 +196,9 @@ export interface ReturItemInput {
 }
 
 export interface CreateReturInput {
+  /** Nilai yang disetujui kasir. Opsional untuk antrean POS lama. */
+  refundPratinjau?: number;
+  qtyReturSebelumnya?: number;
   tipe: "semua" | "sebagian";
   alasan: string;
   catatan?: string | null;

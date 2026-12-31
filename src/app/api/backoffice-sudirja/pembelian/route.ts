@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { fail, ok, requireAdmin, tolakTanpaIzin } from "@/lib/api-helpers";
+import { fail, ok, tolakTanpaIzin } from "@/lib/api-helpers";
 import { createPembelian, listPembelian, parseListParams, validatePembelian } from "@/lib/pembelian-service";
 import type { CreatePembelianInput } from "@/lib/pembelian-types";
 
