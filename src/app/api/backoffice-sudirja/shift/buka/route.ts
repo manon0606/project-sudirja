@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
-import { bukaShift } from "@/lib/shift-service";
+import { bukaShift, ShiftError } from "@/lib/shift-service";
 import type { BukaShiftInput } from "@/lib/shift-types";
 
 /**
@@ -52,9 +52,9 @@ export async function POST(request: NextRequest) {
     // Push ulang yang sukses → 200; shift baru → 201.
     return ok(hasil.shift, { status: hasil.created ? 201 : 200 });
   } catch (error) {
-    const pesan = error instanceof Error ? error.message : "Terjadi kesalahan server.";
-    if (pesan.includes("masih Buka") || pesan.includes("sudah dipakai")) {
-      return fail(422, "VALIDATION_ERROR", pesan);
+    if (error instanceof ShiftError) {
+      if (error.message.includes("tidak ditemukan")) return fail(404, "NOT_FOUND", error.message);
+      return fail(422, "VALIDATION_ERROR", error.message);
     }
     console.error("[shift/buka] error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");

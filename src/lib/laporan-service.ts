@@ -1,4 +1,6 @@
 import "server-only";
+import { fmtDt, WIB_OFFSET_MS, wibInstant } from "@/lib/periode-wib";
+import { returSampai } from "@/lib/retur-periode";
 import { hitungTotalPembelian, hitungSisaHutangPiutang, round2 } from "@/lib/perhitungan-pembelian";
 export { hitungSisaHutangPiutang };
 
@@ -201,20 +203,6 @@ export function parseLaporanParams(q: URLSearchParams): LaporanParamsResult {
   return { ok: true, params: { tipe, dateFrom, dateTo } };
 }
 
-/** Offset WIB tetap (UTC+7). */
-const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
-
-/** Instan UTC dari wall-clock WIB (mis. 28 Sep 00:00 WIB → 27 Sep 17:00 UTC). */
-function wibInstant(y: number, m: number, d: number, h = 0, mi = 0, s = 0, ms = 0): Date {
-  return new Date(Date.UTC(y, m, d, h, mi, s, ms) - WIB_OFFSET_MS);
-}
-
-/** Format Date → "YYYY-MM-DD HH:mm:ss" dalam UTC, sesuai penyimpanan kolom datetime DB. */
-function fmtDt(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-}
-
 function resolveRange(params: LaporanParamsInput, now = new Date()) {
   // Wall-clock "hari ini" menurut WIB (bukan UTC server).
   const wibNow = new Date(now.getTime() + WIB_OFFSET_MS);
@@ -270,9 +258,7 @@ async function queryPesanan(from: string, to: string): Promise<PesananRow2[]> {
             pg.nama AS nama_pelanggan,
             p.metode_bayar, p.subtotal, p.diskon_amount, p.total,
             p.cash_in, p.cash_out, p.status,
-            (SELECT COALESCE(SUM(ri.subtotal),0) FROM retur_pesanan rp
-               JOIN retur_item ri ON ri.retur_id = rp.id
-              WHERE rp.pesanan_id = p.id AND rp.created_at < ?) AS nilai_retur
+            ${returSampai("subtotal")} AS nilai_retur
      FROM pesanan p
      LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
      WHERE p.created_at >= ? AND p.created_at < ?
@@ -308,19 +294,43 @@ async function queryPembelian(from: string, to: string): Promise<PembelianRow2[]
   return rows;
 }
 
+// Batas pembalikan selalu akhir laporan, termasuk untuk beban sebelum periode.
+const SUMBER_BEBAN = `FROM beban_konsinyasi b
+  JOIN pesanan p ON p.id = b.pesanan_id
+  LEFT JOIN retur_pesanan r ON r.id = b.retur_id
+  WHERE p.created_at >= ? AND p.created_at < ? AND p.status <> 'Dibatalkan'
+    AND (b.retur_id = 0 OR (r.status='Selesai' AND r.created_at < ?))`;
+
 async function queryKonsinyasi(from: string, to: string): Promise<KonsinyasiRow2[]> {
-  const { rows } = await query<KonsinyasiRow2[]>(
-    `SELECT k.no_konsinyasi, k.tanggal, s.nama AS supplier_nama,
-            (SELECT COALESCE(SUM(ki.qty_konsinyasi * ki.harga_beli),0) FROM konsinyasi_item ki WHERE ki.konsinyasi_id = k.id) AS total_nilai,
-            (SELECT COALESCE(SUM(ki.qty_terjual * ki.harga_beli),0) FROM konsinyasi_item ki WHERE ki.konsinyasi_id = k.id) AS total_dibayar,
-            (SELECT COALESCE(SUM(ki.qty_dikembalikan * ki.harga_beli),0) FROM konsinyasi_item ki WHERE ki.konsinyasi_id = k.id) AS total_dikembalikan
-     FROM konsinyasi k
-     LEFT JOIN supplier s ON s.id = k.supplier_id
-     WHERE k.tanggal >= ? AND k.tanggal < ?
-     ORDER BY k.tanggal ASC`,
-    [from, to],
+  const [masuk, terjual] = await Promise.all([
+    query<KonsinyasiRow2[]>(
+      `SELECT k.no_konsinyasi, k.tanggal, s.nama AS supplier_nama,
+              COALESCE(SUM(ki.qty_konsinyasi * ki.harga_beli),0) AS total_nilai,
+              COALESCE(SUM(ki.qty_terjual_lama * ki.harga_beli),0) AS total_dibayar,
+              COALESCE(SUM(ki.qty_dikembalikan * ki.harga_beli),0) AS total_dikembalikan
+       FROM konsinyasi k LEFT JOIN supplier s ON s.id = k.supplier_id
+       LEFT JOIN konsinyasi_item ki ON ki.konsinyasi_id = k.id
+       WHERE k.tanggal >= ? AND k.tanggal < ?
+       GROUP BY k.id, k.no_konsinyasi, k.tanggal, s.nama`, [from, to]),
+    query<KonsinyasiRow2[]>(
+      `SELECT b.no_konsinyasi, p.created_at AS tanggal, b.supplier_nama, 0 AS total_nilai,
+              SUM(b.qty * b.harga_beli) AS total_dibayar, 0 AS total_dikembalikan
+       ${SUMBER_BEBAN}
+       GROUP BY p.id, p.created_at, b.no_konsinyasi, b.supplier_nama
+       HAVING SUM(b.qty) > 0`, [from, to, to]),
+  ]);
+  return [...masuk.rows, ...terjual.rows].sort((a, b) => +new Date(a.tanggal) - +new Date(b.tanggal));
+}
+
+async function bebanSebelumnya(from: string, to: string) {
+  const { rows } = await query<RowDataPacket[]>(
+    `SELECT COALESCE((SELECT SUM(ki.qty_terjual_lama * ki.harga_beli)
+       FROM konsinyasi k JOIN konsinyasi_item ki ON ki.konsinyasi_id = k.id
+       WHERE k.tanggal >= ? AND k.tanggal < ?), 0)
+     + COALESCE((SELECT SUM(b.qty * b.harga_beli) ${SUMBER_BEBAN}), 0) AS beban`,
+    [AWAL_WAKTU, from, AWAL_WAKTU, from, to],
   );
-  return rows;
+  return Number(rows[0].beban);
 }
 
 /**
@@ -390,8 +400,7 @@ async function queryHutang(to: string): Promise<HutangRow2[]> {
 async function queryPiutang(to: string): Promise<PiutangRow2[]> {
   const { rows } = await query<PiutangRow2[]>(
     `SELECT p.no_pesanan, p.created_at, pg.nama AS nama_pelanggan,
-            GREATEST(0, p.total - COALESCE((SELECT SUM(ri.subtotal) FROM retur_pesanan rp
-              JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id AND rp.created_at < ?), 0)) AS total,
+            GREATEST(0, p.total - ${returSampai("subtotal")}) AS total,
             COALESCE((SELECT SUM(k.jumlah) FROM kredit_pembayaran k WHERE k.pesanan_id = p.id AND k.created_at < ?), 0) AS total_dibayar
      FROM pesanan p
      LEFT JOIN pelanggan pg ON pg.id = p.pelanggan_id
@@ -420,10 +429,11 @@ function toPembelianRow(pb: PembelianRow2): LaporanPembelianRow {
   };
 }
 
-/** Pemetaan baris konsinyasi (rumus existing — dipakai periode DAN kumulatif). */
+/** Dokumen masuk dan beban penjualan memakai tanggal masing-masing. */
 function toKonsinyasiRow(k: KonsinyasiRow2): LaporanKonsinyasiRow {
   return {
     noKonsinyasi: k.no_konsinyasi,
+    historis: Number(k.total_nilai) > 0 && Number(k.total_dibayar) > 0,
     tanggal: iso(k.tanggal),
     supplier: k.supplier_nama ?? "",
     totalNilaiKonsinyasi: Number(k.total_nilai),
@@ -432,23 +442,43 @@ function toKonsinyasiRow(k: KonsinyasiRow2): LaporanKonsinyasiRow {
   };
 }
 
+async function kasShift(from: string, to: string) {
+  const [{ rows }, awal] = await Promise.all([
+    query<RowDataPacket[]>(
+      `SELECT k.occurred_at, k.tipe, k.jumlah, k.catatan, s.kode
+       FROM shift_kas k JOIN shift s ON s.id = k.shift_id
+       WHERE k.occurred_at >= ? AND k.occurred_at < ? ORDER BY k.occurred_at, k.id`, [from, to]),
+    query<RowDataPacket[]>(
+      `SELECT tipe, SUM(jumlah) AS jumlah FROM shift_kas WHERE occurred_at < ? GROUP BY tipe`, [from]),
+  ]);
+  const detail = rows.map((r): LaporanCashRow => ({
+    tanggal: iso(r.occurred_at), tipe: r.tipe === "masuk" ? "in" : "out",
+    noPesanan: "", kodeShift: r.kode, jumlah: Number(r.jumlah),
+    keterangan: [`Shift ${r.kode}`, r.catatan].filter(Boolean).join(" · "),
+  }));
+  const saldo = (tipe: string) => Number(awal.rows.find(r => r.tipe === tipe)?.jumlah ?? 0)
+    + rows.reduce((sum, r) => sum + (r.tipe === tipe ? Number(r.jumlah) : 0), 0);
+  return { detail, masuk: saldo("masuk"), keluar: saldo("keluar") };
+}
+
 /** Generate laporan real-time untuk periode tertentu. */
 export async function generateLaporan(params: LaporanParamsInput): Promise<LaporanDTO> {
   const { from, to, fromStr, toStr } = resolveRange(params);
-  const [pesananRows, pembelianRows, konsinyasiRows, pengeluaranRows] = await Promise.all([
+  const [pesananRows, pembelianRows, konsinyasiRows, pengeluaranRows, kas] = await Promise.all([
     queryPesanan(fromStr, toStr),
     queryPembelian(fromStr, toStr),
     queryKonsinyasi(fromStr, toStr),
     queryPengeluaran(fromStr, toStr),
+    kasShift(fromStr, toStr),
   ]);
   // Posisi aset: kumulatif dari awal waktu s.d. akhir periode + hutang/piutang/modal awal.
   const [
-    pesananKumulatif, pembelianKumulatif, konsinyasiKumulatif, pengeluaranKumulatif,
+    pesananKumulatif, pembelianKumulatif, bebanAwal, pengeluaranKumulatif,
     modalAwalRows, hutangRows, piutangRows,
   ] = await Promise.all([
     queryPesanan(AWAL_WAKTU, toStr),
     queryPembelian(AWAL_WAKTU, toStr),
-    queryKonsinyasi(AWAL_WAKTU, toStr),
+    bebanSebelumnya(fromStr, toStr),
     queryPengeluaran(AWAL_WAKTU, toStr),
     queryModalAwal(toStr),
     queryHutang(toStr),
@@ -525,8 +555,8 @@ export async function generateLaporan(params: LaporanParamsInput): Promise<Lapor
     })
     .filter((r) => r.sisaPiutang > 0);
 
-  // Cash flow dari pesanan (cash_in & cash_out opsional).
-  const cashFlow: LaporanCashRow[] = [];
+  // Mutasi kas shift dan kas pada pesanan. Saldo buka dan setoran tidak dihitung.
+  const cashFlow: LaporanCashRow[] = [...kas.detail];
   for (const p of pesananRows) {
     const cashIn = p.cash_in == null ? 0 : Number(p.cash_in);
     const cashOut = p.cash_out == null ? 0 : Number(p.cash_out);
@@ -538,10 +568,10 @@ export async function generateLaporan(params: LaporanParamsInput): Promise<Lapor
   // Summary.
   const totalOffline = penjualan.filter((p) => p.asal === "offline").reduce((s, p) => s + p.total, 0);
   const totalOnline = penjualan.filter((p) => p.asal === "commerce").reduce((s, p) => s + p.total, 0);
-  const totalCashIn = pesananRows.reduce((s, p) => s + (p.cash_in == null ? 0 : Number(p.cash_in)), 0);
+  const totalCashIn = cashFlow.reduce((s, r) => s + (r.tipe === "in" ? r.jumlah : 0), 0);
   const totalPembelian = pembelian.reduce((s, pb) => s + pb.grandTotal, 0);
   const totalKonsinyasiDibayar = konsinyasi.reduce((s, k) => s + k.totalDibayar, 0);
-  const totalCashOut = pesananRows.reduce((s, p) => s + (p.cash_out == null ? 0 : Number(p.cash_out)), 0);
+  const totalCashOut = cashFlow.reduce((s, r) => s + (r.tipe === "out" ? r.jumlah : 0), 0);
   const totalPengeluaranPrive = pengeluaran.reduce((s, e) => s + e.jumlah, 0);
 
   // Kumulatif s.d. akhir periode — rumus SAMA dgn summary periode di atas
@@ -550,11 +580,11 @@ export async function generateLaporan(params: LaporanParamsInput): Promise<Lapor
   // hutang/piutang TIDAK dihitung ulang di sini (lihat `hitungAset`).
   const totalPemasukanKumulatif = round2(
     pesananKumulatif.reduce((s, p) => s + (Math.max(0, Number(p.total) - Number(p.nilai_retur ?? 0))), 0) +
-    pesananKumulatif.reduce((s, p) => s + (p.cash_in == null ? 0 : Number(p.cash_in)), 0),
+    pesananKumulatif.reduce((s, p) => s + (p.cash_in == null ? 0 : Number(p.cash_in)), kas.masuk),
   );
   const totalPembelianKumulatif = pembelianKumulatif.map(toPembelianRow).reduce((s, pb) => s + pb.grandTotal, 0);
-  const totalKonsinyasiDibayarKumulatif = konsinyasiKumulatif.map(toKonsinyasiRow).reduce((s, k) => s + k.totalDibayar, 0);
-  const totalCashOutKumulatif = pesananKumulatif.reduce((s, p) => s + (p.cash_out == null ? 0 : Number(p.cash_out)), 0);
+  const totalKonsinyasiDibayarKumulatif = bebanAwal + totalKonsinyasiDibayar;
+  const totalCashOutKumulatif = pesananKumulatif.reduce((s, p) => s + (p.cash_out == null ? 0 : Number(p.cash_out)), kas.keluar);
   const totalPengeluaranPriveKumulatif = pengeluaranKumulatif.reduce((s, e) => s + Number(e.jumlah), 0);
   const totalPengeluaranKumulatif = round2(
     totalPembelianKumulatif + totalKonsinyasiDibayarKumulatif + totalCashOutKumulatif + totalPengeluaranPriveKumulatif,
@@ -587,7 +617,7 @@ export async function generateLaporan(params: LaporanParamsInput): Promise<Lapor
   // laporan bila ada modal awal/hutang/piutang (pemantauan aset tidak boleh
   // disembunyikan hanya karena periodenya sepi).
   const dataKosong =
-    penjualan.length === 0 && pembelian.length === 0 && konsinyasi.length === 0 && pengeluaran.length === 0 &&
+    cashFlow.length === 0 && penjualan.length === 0 && pembelian.length === 0 && konsinyasi.length === 0 && pengeluaran.length === 0 &&
     modalAwal.length === 0 && hutang.length === 0 && piutang.length === 0;
 
   const now = new Date();

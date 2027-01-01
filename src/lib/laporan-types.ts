@@ -6,9 +6,9 @@
  * pembelian, konsinyasi, cash in/out) pada periode tertentu — bukan mock.
  *
  * Definisi:
- *  - Pemasukan  = total penjualan (offline + commerce) + total cash_in pesanan
- *  - Pengeluaran = total pembelian (PO incl. PPN) + konsinyasi yg dibayar ke
- *                  supplier + total cash_out pesanan + pengeluaran pribadi toko
+ *  - Pemasukan  = total penjualan (offline + commerce) + kas masuk pesanan dan shift
+ *  - Pengeluaran = total pembelian (PO incl. PPN) + beban konsinyasi terjual
+ *                  + kas keluar pesanan dan shift + pengeluaran pribadi toko
  *                  (prive, dari fitur Pengeluaran)
  *  - Laba bersih = Pemasukan − Pengeluaran
  *  - Posisi aset (kumulatif s.d. akhir periode) = Modal Awal + Pemasukan −
@@ -64,15 +64,17 @@ export interface LaporanPembelianRow {
 }
 
 export interface LaporanKonsinyasiRow {
+  historis?: boolean;
   noKonsinyasi: string;
   tanggal: string;
   supplier: string;
   totalNilaiKonsinyasi: number;   // Σ harga_beli × qty_konsinyasi
-  totalDibayar: number;           // Σ harga_beli × qty_terjual (yg dibayar ke supplier)
+  totalDibayar: number;           // Beban terjual, dikurangi pembalikan sampai akhir periode
   totalDikembalikan: number;      // Σ harga_beli × qty_dikembalikan
 }
 
 export interface LaporanCashRow {
+  kodeShift?: string;
   tanggal: string;
   noPesanan: string;
   tipe: "in" | "out";

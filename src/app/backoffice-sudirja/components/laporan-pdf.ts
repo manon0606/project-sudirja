@@ -17,6 +17,7 @@
  */
 import type { CellInput, RowInput, UserOptions } from "jspdf-autotable";
 import { fmtWib } from "@/lib/date-utils";
+import { grafikLaporan } from "./laporan-grafik";
 import type { LaporanDTO, LaporanPenjualanRow, LaporanTipe } from "@/lib/laporan-types";
 
 /** RGB triple untuk API jsPDF & style autoTable. */
@@ -245,6 +246,26 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
   };
 
   const s = report.summary;
+  // Dua grafik vektor di halaman pertama, dengan skala yang sama seperti modal.
+  const lebarKolom = (pageW - 2 * MARGIN - 10) / 2;
+  grafikLaporan(s).forEach(({ judul, baris, nol }, kolom) => {
+    const x = MARGIN + kolom * (lebarKolom + 10);
+    doc.setTextColor(...DARK).setFont("helvetica", "bold").setFontSize(10);
+    doc.text(judul, x, y + 4);
+    doc.setFont("helvetica", "normal").setFontSize(8);
+    baris.forEach(({ label, nominal, warna, awal, lebar }, i) => {
+      const top = y + 11 + i * 11;
+      doc.text(label, x, top);
+      doc.text(nominal, x + lebarKolom, top, { align: "right" });
+      doc.setFillColor(...LINE).rect(x, top + 2, lebarKolom, 2.5, "F");
+      if (lebar > 0) {
+        doc.setFillColor(warna).rect(x + awal * lebarKolom, top + 2, lebar * lebarKolom, 2.5, "F");
+      }
+      const titikNol = x + nol * lebarKolom;
+      doc.setDrawColor(...GRAY).setLineWidth(0.2).line(titikNol, top + 1.5, titikNol, top + 5);
+    });
+  });
+  y += 43;
   const penjualan = report.rincian.penjualan;
   const posRows = penjualan.filter((r) => r.asal === "offline");
   const onlineRows = penjualan.filter((r) => r.asal === "commerce");
@@ -287,7 +308,7 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
       ["TOTAL PEMASUKAN", rp(s.totalPemasukan)],
       ["Total Pembelian (PO)", rp(s.totalPembelian)],
       ["   ↳ termasuk biaya bahan repack", rp(totalBiayaRepack)],
-      ["Konsinyasi dibayar ke supplier", rp(s.totalKonsinyasiDibayar)],
+      ["Beban konsinyasi terjual", rp(s.totalKonsinyasiDibayar)],
       ["+ Cash Out", rp(s.totalCashOut)],
       ["+ Pengeluaran pribadi (prive)", rp(totalPengeluaranPrive)],
       ["TOTAL PENGELUARAN", rp(s.totalPengeluaran)],
@@ -436,17 +457,17 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
   });
 
   // ------------------------------------------------------------------
-  // 8. Konsinyasi (desain: Nilai Konsinyasi / Yang Dibayar / Dikembalikan)
+  // 8. Konsinyasi (desain: Nilai Konsinyasi / Beban Terjual / Dikembalikan)
   // ------------------------------------------------------------------
   addSection({
     title: "Konsinyasi",
     titleColor: RED,
     total: { value: report.rincian.konsinyasi.reduce((a, r) => a + r.totalDibayar, 0), color: RED },
-    head: ["No. Konsinyasi", "Tanggal", "Vendor", "Nilai Konsinyasi", "Yang Dibayar", "Dikembalikan"],
+    head: ["No. Konsinyasi", "Tanggal", "Vendor", "Nilai Konsinyasi", "Beban Terjual", "Dikembalikan"],
     widths: [42, 34, 55, 46, 46, 46],
     rightCols: [3, 4, 5],
     rows: report.rincian.konsinyasi.map((r) => [
-      r.noKonsinyasi,
+      r.historis ? `${r.noKonsinyasi} (historis)` : r.noKonsinyasi,
       fmtWib(r.tanggal, "dd MMM yyyy"),
       r.supplier,
       rp(r.totalNilaiKonsinyasi),
@@ -461,12 +482,12 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
   addSection({
     title: "Cash In",
     total: { value: cashIn.reduce((a, r) => a + r.jumlah, 0), color: GREEN },
-    head: ["Tanggal", "Pesanan", "Keterangan", "Jumlah"],
+    head: ["Tanggal", "Pesanan / Shift", "Keterangan", "Jumlah"],
     widths: [38, 42, 129, 60],
     rightCols: [3],
     rows: cashIn.map((r) => [
       fmtWib(r.tanggal, "dd MMM yyyy HH:mm"),
-      r.noPesanan || "-",
+      r.kodeShift || r.noPesanan || "-",
       r.keterangan,
       rp(r.jumlah),
     ]),
@@ -476,12 +497,12 @@ export async function exportLaporanPdf(report: LaporanDTO): Promise<void> {
     title: "Cash Out",
     titleColor: RED,
     total: { value: cashOut.reduce((a, r) => a + r.jumlah, 0), color: RED },
-    head: ["Tanggal", "Pesanan", "Keterangan", "Jumlah"],
+    head: ["Tanggal", "Pesanan / Shift", "Keterangan", "Jumlah"],
     widths: [38, 42, 129, 60],
     rightCols: [3],
     rows: cashOut.map((r) => [
       fmtWib(r.tanggal, "dd MMM yyyy HH:mm"),
-      r.noPesanan || "-",
+      r.kodeShift || r.noPesanan || "-",
       r.keterangan,
       rp(r.jumlah),
     ]),

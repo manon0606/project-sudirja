@@ -1,7 +1,7 @@
 import "server-only";
 
-import { execute, query } from "@/lib/db";
-import type { RowDataPacket } from "mysql2/promise";
+import { getPool, query, withTransaction } from "@/lib/db";
+import type { PoolConnection, RowDataPacket } from "mysql2/promise";
 import type {
   BukaShiftInput,
   RekapShiftDTO,
@@ -16,6 +16,7 @@ interface ShiftRow extends RowDataPacket {
   id: number;
   kode: string;
   device_id: string;
+  client_ref_tutup: string | null;
   cashier_id: number | null;
   cashier_username: string;
   cashier_nama: string;
@@ -82,7 +83,7 @@ function toKasDTO(row: ShiftKasRow): ShiftKasDTO {
   };
 }
 
-const SELECT_SHIFT = `SELECT id, kode, device_id, cashier_id, cashier_username, cashier_nama,
+const SELECT_SHIFT = `SELECT id, kode, device_id, client_ref_tutup, cashier_id, cashier_username, cashier_nama,
         status, opening_balance, closing_balance, setoran, selisih, catatan, opened_at, closed_at
   FROM shift`;
 
@@ -95,13 +96,13 @@ async function ambilShift(kode: string): Promise<ShiftRow | null> {
  * Rekap satu shift: transaksi dari `pesanan` pada jendela shift, refund yang
  * selesai, dan pergerakan kas dari `shift_kas`.
  */
-export async function hitungRekap(shiftId: number, cashierUsername: string, openedAt: Date | string, closedAt: Date | string | null, openingBalance: unknown): Promise<RekapShiftDTO> {
+export async function hitungRekap(shiftId: number, cashierUsername: string, openedAt: Date | string, closedAt: Date | string | null, openingBalance: unknown, db: PoolConnection | ReturnType<typeof getPool> = getPool()): Promise<RekapShiftDTO> {
   const mulai = new Date(openedAt);
-  const { rows: [shift] } = await query<RowDataPacket[]>("SELECT kode FROM shift WHERE id = ?", [shiftId]);
+  const [[shift]] = await db.query<RowDataPacket[]>("SELECT kode FROM shift WHERE id = ?", [shiftId]);
   if (!shift) throw new Error("Shift tidak ditemukan.");
   const selesai = closedAt ? new Date(closedAt) : new Date();
 
-  const { rows: jualRows } = await query<(RowDataPacket & { jumlah_transaksi: number; total_penjualan: string; total_tunai: string; total_kredit: string })[]>(
+  const [jualRows] = await db.query<(RowDataPacket & { jumlah_transaksi: number; total_penjualan: string; total_tunai: string; total_kredit: string })[]>(
     `SELECT COUNT(*) AS jumlah_transaksi,
             COALESCE(SUM(p.total), 0) AS total_penjualan,
             COALESCE(SUM(CASE
@@ -119,7 +120,7 @@ export async function hitungRekap(shiftId: number, cashierUsername: string, open
   );
   const j = jualRows[0];
 
-  const { rows: retRows } = await query<(RowDataPacket & { retur: string })[]>(
+  const [retRows] = await db.query<(RowDataPacket & { retur: string })[]>(
     `SELECT COALESCE(SUM(r.total_refund), 0) AS retur
      FROM retur_pesanan r
      JOIN pesanan p ON p.id = r.pesanan_id
@@ -128,13 +129,13 @@ export async function hitungRekap(shiftId: number, cashierUsername: string, open
     [shift.kode, cashierUsername, mulai, selesai],
   );
 
-  const { rows: [kredit] } = await query<RowDataPacket[]>(
+  const [[kredit]] = await db.query<RowDataPacket[]>(
     `SELECT COALESCE(SUM(jumlah), 0) AS angsuran FROM kredit_pembayaran
      WHERE kode_shift = ? OR (kode_shift IS NULL AND dicatat_oleh = ? AND created_at >= ? AND created_at < ?)`,
     [shift.kode, cashierUsername, mulai, selesai],
   );
   const angsuran = Number(kredit.angsuran);
-  const { rows: kasRows } = await query<(RowDataPacket & { kas_masuk: string; kas_keluar: string })[]>(
+  const [kasRows] = await db.query<(RowDataPacket & { kas_masuk: string; kas_keluar: string })[]>(
     `SELECT COALESCE(SUM(CASE WHEN tipe = 'masuk' THEN jumlah ELSE 0 END), 0) AS kas_masuk,
             COALESCE(SUM(CASE WHEN tipe = 'keluar' THEN jumlah ELSE 0 END), 0) AS kas_keluar
      FROM shift_kas WHERE shift_id = ?`,
@@ -164,10 +165,10 @@ export async function hitungRekap(shiftId: number, cashierUsername: string, open
 }
 
 /** Kode shift server: `SHIFT-YYYYMMDD-NNN` (urut per hari). */
-async function generateKodeShift(): Promise<string> {
+async function generateKodeShift(conn: PoolConnection): Promise<string> {
   const now = new Date();
   const tgl = now.toISOString().slice(0, 10).replace(/-/g, "");
-  const { rows } = await query<RowDataPacket[]>(
+  const [rows] = await conn.query<RowDataPacket[]>(
     `SELECT COUNT(*) AS n FROM shift WHERE kode LIKE ?`,
     [`SHIFT-${tgl}-%`],
   );
@@ -175,81 +176,117 @@ async function generateKodeShift(): Promise<string> {
   return `SHIFT-${tgl}-${String(n).padStart(3, "0")}`;
 }
 
-/**
- * Buka shift baru. Idempoten pada `clientRef` — push ulang mengembalikan shift
- * yang sama tanpa membuat baris kedua. Selama masih ada shift `Buka` untuk
- * kasir yang sama, permintaan ditolak (satu kasir satu shift terbuka).
- */
+export class ShiftError extends Error {}
+
+function nominal(nilai: string, nama: string): string {
+  const n = Number(nilai);
+  if (!nilai.trim() || !Number.isFinite(n) || n < 0 || n >= 1e12 || Number(n.toFixed(2)) !== n) {
+    throw new ShiftError(`${nama} harus nominal nonnegatif dengan maksimal dua angka desimal.`);
+  }
+  return uang(n);
+}
+
+function referensi(nilai?: string | null) {
+  const ref = nilai?.trim() || null;
+  if (ref && ref.length > 64) throw new ShiftError("clientRef maksimal 64 karakter.");
+  return ref;
+}
+
+// Belum ada baris yang dapat dikunci saat kasir pertama kali membuka shift.
+// Kunci per database juga melindungi nomor urut otomatis lintas proses Next.
 export async function bukaShift(input: BukaShiftInput): Promise<{ shift: ShiftDTO; created: boolean }> {
-  const clientRef = (input.clientRef ?? "").trim().slice(0, 64) || null;
+  const conn = await getPool().getConnection();
+  let terkunci = false;
+  try {
+    const [[lock]] = await conn.query<RowDataPacket[]>(
+      "SELECT GET_LOCK(CONCAT('shift:', LEFT(DATABASE(), 58)), 5) AS berhasil",
+    );
+    if (lock.berhasil !== 1) throw new ShiftError("Pembukaan shift sedang sibuk. Coba lagi.");
+    terkunci = true;
+    return await bukaTerkunci(conn, input);
+  } finally {
+    try {
+      if (terkunci) await conn.query("SELECT RELEASE_LOCK(CONCAT('shift:', LEFT(DATABASE(), 58)))");
+      conn.release();
+    } catch (error) {
+      conn.destroy();
+      throw error;
+    }
+  }
+}
+
+async function bukaTerkunci(conn: PoolConnection, input: BukaShiftInput) {
+  const clientRef = referensi(input.clientRef);
+  const kasir = input.cashierUsername.trim();
+  const device = input.deviceId.trim();
+  const modal = nominal(input.openingBalance, "Modal awal");
+  const kodeAsal = input.kode?.trim();
+  if (kasir.length > 50 || device.length > 32 || (kodeAsal && kodeAsal.length > 32)) {
+    throw new ShiftError("Identitas kasir, perangkat, atau kode shift terlalu panjang.");
+  }
   if (clientRef) {
-    const { rows } = await query<ShiftRow[]>(`${SELECT_SHIFT} WHERE client_ref = ? LIMIT 1`, [clientRef]);
-    if (rows[0]) return { shift: toDTO(rows[0]), created: false };
+    const [[lama]] = await conn.query<ShiftRow[]>(`${SELECT_SHIFT} WHERE client_ref = ? LIMIT 1`, [clientRef]);
+    if (lama) {
+      if (lama.cashier_username !== kasir || lama.device_id !== device ||
+          uang(lama.opening_balance) !== modal || (kodeAsal && lama.kode !== kodeAsal)) {
+        throw new ShiftError("clientRef sudah dipakai untuk pembukaan shift berbeda.");
+      }
+      return { shift: toDTO(lama), created: false };
+    }
   }
-
-  const masihBuka = await ambilShiftBuka(input.cashierUsername.trim());
-  if (masihBuka) {
-    throw new Error(`Shift ${masihBuka.kode} masih Buka untuk kasir ini. Tutup dulu sebelum membuka yang baru.`);
-  }
-
-  const kode = (input.kode ?? "").trim().slice(0, 32) || (await generateKodeShift());
-  if (await ambilShift(kode)) throw new Error(`Kode shift ${kode} sudah dipakai.`);
-
-  const hasil = await execute(
-    `INSERT INTO shift
-       (kode, device_id, cashier_id, cashier_username, cashier_nama, opening_balance,
-        catatan, client_ref, opened_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      kode,
-      input.deviceId.trim().slice(0, 32),
-      input.cashierId ?? null,
-      input.cashierUsername.trim().slice(0, 50),
-      input.cashierNama.trim().slice(0, 100),
-      uang(input.openingBalance),
-      null,
-      clientRef,
-      input.openedAt ? new Date(input.openedAt) : new Date(),
-    ],
+  const [[aktif]] = await conn.query<ShiftRow[]>(
+    `${SELECT_SHIFT} WHERE cashier_username = ? AND status = 'Buka' LIMIT 1`, [kasir],
   );
-  const baris = await ambilShift(kode);
-  if (!baris) throw new Error("Shift gagal dicatat.");
-  void hasil;
+  if (aktif) throw new ShiftError(`Shift ${aktif.kode} masih Buka untuk kasir ini. Tutup dulu sebelum membuka yang baru.`);
+  const kode = kodeAsal || await generateKodeShift(conn);
+  const [[lama]] = await conn.query<ShiftRow[]>(`${SELECT_SHIFT} WHERE kode = ? LIMIT 1`, [kode]);
+  if (lama) throw new ShiftError(`Kode shift ${kode} sudah dipakai.`);
+  const awal = input.openedAt ? new Date(input.openedAt) : new Date();
+  if (!Number.isFinite(awal.getTime())) throw new ShiftError("Waktu buka shift tidak valid.");
+  await conn.query(
+    `INSERT INTO shift (kode, device_id, cashier_id, cashier_username, cashier_nama, opening_balance, client_ref, opened_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [kode, device, input.cashierId ?? null, kasir, input.cashierNama.trim().slice(0, 100), modal, clientRef, awal],
+  );
+  const [[baris]] = await conn.query<ShiftRow[]>(`${SELECT_SHIFT} WHERE kode = ?`, [kode]);
   return { shift: toDTO(baris), created: true };
 }
 
-async function ambilShiftBuka(cashierUsername: string): Promise<ShiftRow | null> {
-  const { rows } = await query<ShiftRow[]>(
-    `${SELECT_SHIFT} WHERE cashier_username = ? AND status = 'Buka' ORDER BY id DESC LIMIT 1`,
-    [cashierUsername],
-  );
-  return rows[0] ?? null;
+async function kunciShift(conn: PoolConnection, kode: string) {
+  const [[baris]] = await conn.query<ShiftRow[]>(`${SELECT_SHIFT} WHERE kode = ? LIMIT 1 FOR UPDATE`, [kode.trim()]);
+  if (!baris) throw new ShiftError(`Shift ${kode} tidak ditemukan.`);
+  return baris;
 }
 
-/**
- * Tutup shift: hitung rekap, simpan `closing_balance` / `setoran` / `selisih`,
- * lalu kunci shift. Idempoten pada `clientRef`.
- */
-export async function tutupShift(input: TutupShiftInput): Promise<ShiftDTO> {
-  const clientRef = (input.clientRef ?? "").trim().slice(0, 64) || null;
-  const baris = await ambilShift(input.kode.trim());
-  if (!baris) throw new Error(`Shift ${input.kode} tidak ditemukan.`);
+export function tutupShift(input: TutupShiftInput) {
+  return withTransaction(conn => tutupTerkunci(conn, input));
+}
+
+async function tutupTerkunci(conn: PoolConnection, input: TutupShiftInput) {
+  const clientRef = referensi(input.clientRef);
+  const baris = await kunciShift(conn, input.kode);
+  const closing = nominal(input.closingBalance, "Saldo akhir");
+  const setor = input.setoran?.trim() ? nominal(input.setoran, "Setoran") : null;
+  const catatan = input.catatan?.trim().slice(0, 255) || null;
   if (baris.status === "Tutup") {
-    // Push ulang / permintaan ganda — kembalikan keadaan akhir, jangan hitung ulang.
-    return toDTO(baris);
+    const sebelumnya = uang(Number(baris.closing_balance) - Number(baris.selisih));
+    if (clientRef !== baris.client_ref_tutup || closing !== uang(baris.closing_balance) ||
+        (setor ?? sebelumnya) !== uang(baris.setoran) || catatan !== baris.catatan) {
+      throw new ShiftError("Shift sudah ditutup dengan referensi atau rincian berbeda. Periksa setoran.");
+    }
+    return { shift: toDTO(baris), duplicate: true };
   }
 
-  const closing = uang(input.closingBalance);
   // POS offline dapat mengirim penutupan setelah shift berikutnya dimulai.
   const waktuTutup = input.closedAt ? new Date(input.closedAt) : new Date();
-  if (!Number.isFinite(waktuTutup.getTime())) throw new Error("Waktu tutup shift tidak valid.");
+  if (!Number.isFinite(waktuTutup.getTime())) throw new ShiftError("Waktu tutup shift tidak valid.");
   // Samakan presisi dengan opened_at dan closed_at sesuai pembulatan server MySQL.
-  const { rows } = await query<(RowDataPacket & { tutup: Date })[]>(
+  const [rows] = await conn.query<(RowDataPacket & { tutup: Date })[]>(
     "SELECT CAST(? AS DATETIME) AS tutup", [waktuTutup],
   );
   const closedAt = rows[0].tutup;
   if (closedAt < new Date(baris.opened_at)) {
-    throw new Error("Waktu tutup shift tidak valid.");
+    throw new ShiftError("Waktu tutup shift tidak valid.");
   }
   const rekap = await hitungRekap(
     baris.id,
@@ -257,41 +294,47 @@ export async function tutupShift(input: TutupShiftInput): Promise<ShiftDTO> {
     baris.opened_at,
     closedAt,
     baris.opening_balance,
+    conn,
   );
-  const setoran = input.setoran?.trim() ? uang(input.setoran) : rekap.harapanKas;
+  const setoran = setor ?? rekap.harapanKas;
   const selisih = uang(Number(closing) - Number(rekap.harapanKas));
 
-  await execute(
+  await conn.query(
     `UPDATE shift
      SET status = 'Tutup', closing_balance = ?, setoran = ?, selisih = ?, catatan = ?,
          client_ref_tutup = ?, closed_at = ?
-     WHERE id = ?`,
+     WHERE id = ? AND status = 'Buka'`,
     [
       closing,
       setoran,
       selisih,
-      input.catatan?.trim().slice(0, 255) || null,
+      catatan,
       clientRef,
       closedAt,
       baris.id,
     ],
   );
 
-  const sesudah = await ambilShift(baris.kode);
-  const dto = toDTO(sesudah!);
-  return { ...dto, rekap };
+  const [[sesudah]] = await conn.query<ShiftRow[]>(`${SELECT_SHIFT} WHERE id = ?`, [baris.id]);
+  return { shift: { ...toDTO(sesudah), rekap }, duplicate: false };
 }
 
 /**
  * Catat kas masuk/keluar pada shift yang sedang berjalan.
  * Idempoten pada `clientRef`.
  */
-export async function catatKas(input: ShiftKasInput): Promise<ShiftKasDTO> {
-  const clientRef = input.clientRef.trim().slice(0, 64);
-  if (!clientRef) throw new Error("clientRef wajib diisi.");
-  const baris = await ambilShift(input.kode.trim());
-  if (!baris) throw new Error(`Shift ${input.kode} tidak ditemukan.`);
-  const { rows: sudah } = await query<ShiftKasRow[]>(
+export function catatKas(input: ShiftKasInput) {
+  return withTransaction(conn => catatKasTerkunci(conn, input));
+}
+
+async function catatKasTerkunci(conn: PoolConnection, input: ShiftKasInput) {
+  const clientRef = referensi(input.clientRef);
+  if (!clientRef) throw new ShiftError("clientRef wajib diisi.");
+  const baris = await kunciShift(conn, input.kode);
+  const jumlah = nominal(input.jumlah, "Jumlah kas");
+  const waktu = input.occurredAt ? new Date(input.occurredAt) : new Date();
+  if (!Number.isFinite(waktu.getTime())) throw new ShiftError("Waktu kas tidak valid.");
+  const [sudah] = await conn.query<ShiftKasRow[]>(
     `SELECT id, shift_id, tipe, jumlah, catatan, dicatat_oleh, occurred_at FROM shift_kas WHERE client_ref = ? LIMIT 1`,
     [clientRef],
   );
@@ -300,34 +343,33 @@ export async function catatKas(input: ShiftKasInput): Promise<ShiftKasDTO> {
     if (lama.shift_id !== baris.id || lama.tipe !== input.tipe || Number(lama.jumlah) !== Number(input.jumlah)
       || lama.dicatat_oleh !== input.dicatatOleh.trim().slice(0, 100)
       || lama.catatan !== (input.catatan?.trim().slice(0, 255) || null)) {
-      throw new Error("clientRef sudah dipakai untuk transaksi kas berbeda.");
+      throw new ShiftError("clientRef sudah dipakai untuk transaksi kas berbeda.");
     }
-    return toKasDTO(lama);
+    return { kas: toKasDTO(lama), duplicate: true };
   }
-  if (baris.status === "Tutup") throw new Error(`Shift ${baris.kode} sudah ditutup.`);
+  if (baris.status === "Tutup") throw new ShiftError(`Shift ${baris.kode} sudah ditutup.`);
 
-  if (!["masuk", "keluar"].includes(input.tipe)) throw new Error("Tipe kas harus 'masuk' atau 'keluar'.");
-  const jumlah = Number(input.jumlah);
-  if (!Number.isFinite(jumlah) || jumlah <= 0) throw new Error("Jumlah kas harus lebih dari nol.");
+  if (!["masuk", "keluar"].includes(input.tipe)) throw new ShiftError("Tipe kas harus 'masuk' atau 'keluar'.");
+  if (Number(jumlah) <= 0) throw new ShiftError("Jumlah kas harus lebih dari nol.");
 
-  await execute(
+  await conn.query(
     `INSERT INTO shift_kas (shift_id, tipe, jumlah, catatan, dicatat_oleh, client_ref, occurred_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [
       baris.id,
       input.tipe,
-      uang(jumlah),
+      jumlah,
       input.catatan?.trim().slice(0, 255) || null,
       input.dicatatOleh.trim().slice(0, 100),
       clientRef,
-      input.occurredAt ? new Date(input.occurredAt) : new Date(),
+      waktu,
     ],
   );
-  const { rows } = await query<ShiftKasRow[]>(
+  const [rows] = await conn.query<ShiftKasRow[]>(
     `SELECT id, tipe, jumlah, catatan, dicatat_oleh, occurred_at FROM shift_kas WHERE client_ref = ? LIMIT 1`,
     [clientRef],
   );
-  return toKasDTO(rows[0]);
+  return { kas: toKasDTO(rows[0]), duplicate: false };
 }
 
 export interface ListShiftParams {

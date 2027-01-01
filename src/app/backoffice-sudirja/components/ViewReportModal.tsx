@@ -2,8 +2,10 @@
 import { createContext, useContext } from "react";
 import { GREEN, RED, INK, periodeText, formatRp } from "./laporan-format";
 import Modal from "./Modal";
+import { grafikLaporan } from "./laporan-grafik";
 import type { LaporanDTO, LaporanHutangRow, LaporanModalAwalRow, LaporanPengeluaranRow, LaporanPiutangRow } from "@/lib/laporan-types";
-import { eachMonthOfInterval, eachWeekOfInterval, endOfMonth, endOfWeek, isWithinInterval, startOfMonth } from "date-fns";
+import { id as locale } from "date-fns/locale";
+import { format, eachMonthOfInterval, eachWeekOfInterval, endOfMonth, endOfWeek, isWithinInterval, startOfMonth } from "date-fns";
 import { fmtWib, toWibDate } from "@/lib/date-utils";
 import { X } from "lucide-react";
 
@@ -27,7 +29,7 @@ function weeksInRange(start: Date, end: Date) {
     const s = weekStart < start ? start : weekStart;
     const e = weekEnd > end ? end : weekEnd;
     return {
-      title: `Minggu ${index + 1} (${fmtWib(s, "dd MMM")} - ${fmtWib(e, "dd MMM")})`,
+      title: `Minggu ${index + 1} (${format(s, "dd MMM", { locale })} - ${format(e, "dd MMM", { locale })})`,
       start: s,
       end: e,
     };
@@ -38,7 +40,7 @@ function monthsInRange(start: Date, end: Date) {
   return eachMonthOfInterval({ start, end }).map((monthStart) => {
     const monthEnd = endOfMonth(monthStart);
     return {
-      title: fmtWib(monthStart, "MMMM yyyy"),
+      title: format(monthStart, "MMMM yyyy", { locale }),
       start: monthStart < start ? start : startOfMonth(monthStart),
       end: monthEnd > end ? end : monthEnd,
     };
@@ -89,6 +91,27 @@ export default function ViewReportModal({ report, onClose }: { report: LaporanDT
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto px-6 py-4">
+        <div className="mb-6 grid gap-6 lg:grid-cols-2">
+          {grafikLaporan(summary).map(({ judul, baris, nol }) => (
+            <figure key={judul} className="min-w-0 text-gray-900">
+              <figcaption className="font-semibold">{judul}</figcaption>
+              {baris.map(({ label, nominal, warna, awal, lebar }) => (
+                <div key={label} className="mt-3">
+                  <div className="flex flex-wrap justify-between gap-x-2 text-sm">
+                    <span>{label}</span>
+                    <span className="font-medium tabular-nums">{nominal}</span>
+                  </div>
+                  <div aria-hidden="true" className="relative mt-1 h-2 bg-gray-100">
+                    <div className="absolute h-full" style={{
+                      left: `${awal * 100}%`, width: `${lebar * 100}%`, backgroundColor: warna,
+                    }} />
+                    <div className="absolute -inset-y-0.5 w-px bg-gray-500" style={{ left: `${nol * 100}%` }} />
+                  </div>
+                </div>
+              ))}
+            </figure>
+          ))}
+        </div>
         <div className="mb-6 p-6 rounded-lg border-2" style={{ borderColor: GREEN, backgroundColor: 'rgba(39, 180, 70, 0.05)' }}>
           <h3 className="mb-4" style={{ color: '#000000' }}>Ringkasan Total</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -359,11 +382,11 @@ function RincianSections({ data, compact = false }: { data: LaporanDTO["rincian"
         total={formatRp(sum(data.konsinyasi.map((r) => r.totalDibayar)))}
         head={[
           { label: 'No. Konsinyasi' }, { label: 'Tanggal' }, { label: 'Vendor' },
-          { label: 'Nilai Konsinyasi', align: 'right' }, { label: 'Yang Dibayar', align: 'right' },
+          { label: 'Nilai Konsinyasi', align: 'right' }, { label: 'Beban Terjual', align: 'right' },
           { label: 'Dikembalikan', align: 'right' },
         ]}
         rows={data.konsinyasi.map((r) => [
-          <Td key="no">{r.noKonsinyasi}</Td>,
+          <Td key="no">{r.noKonsinyasi}{r.historis && " (historis)"}</Td>,
           <Td key="tgl">{tgl(r.tanggal)}</Td>,
           <Td key="vendor">{r.supplier || '-'}</Td>,
           <Td key="nilai" align="right">{formatRp(r.totalNilaiKonsinyasi)}</Td>,

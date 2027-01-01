@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useMemo, useSyncExternalStore, useState } from "react";
+import { useCallback, useRef, useMemo, useSyncExternalStore, useState } from "react";
 import { REPORT_KEY } from "@/lib/browser-session";
 import AdminSidebar from "./AdminSidebar";
 import DatePicker from "./DatePicker";
@@ -9,7 +9,7 @@ import { generateLaporan } from "@/lib/laporan-api";
 import type { LaporanDTO, LaporanTipe } from "@/lib/laporan-types";
 import { exportLaporanPdf } from "./laporan-pdf";
 import { format } from "date-fns";
-import { fmtWib } from "@/lib/date-utils";
+import { fmtWib, toWibDate } from "@/lib/date-utils";
 import { ArrowDown, ArrowUp, ArrowUpDown, Calendar, ChevronDown, ChevronLeft, ChevronRight, Download, Eye, FileText, RefreshCw, Search, X } from "lucide-react";
 import dynamic from "next/dynamic";
 
@@ -91,7 +91,7 @@ function pageWindow(current: number, total: number, size = 5): number[] {
 }
 
 export default function Laporan({ scope }: { scope: string }) {
-  const now = new Date();
+  const now = toWibDate(new Date());
   const [reportType, setReportType] = useState<LaporanTipe>("daily");
   const [selectedDate, setSelectedDate] = useState(format(now, "yyyy-MM-dd"));
   const [selectedMonth, setSelectedMonth] = useState(String(now.getMonth()));
@@ -113,7 +113,17 @@ export default function Laporan({ scope }: { scope: string }) {
   const [store] = useState(() => createHistoryStore(scope));
   const history = useSyncExternalStore(store.subscribe, store.read, () => EMPTY_HISTORY);
 
+  const generation = useRef(0);
+  function resetResult() {
+    generation.current++;
+    setLatest(null);
+    setError("");
+    setLoading(false);
+  }
+
   const handleGenerate = useCallback(async () => {
+    const request = ++generation.current;
+    setLatest(null);
     setError("");
     let dateFrom = selectedDate;
     let dateTo: string | undefined;
@@ -136,6 +146,7 @@ export default function Laporan({ scope }: { scope: string }) {
     setLoading(true);
     try {
       const result = await generateLaporan({ tipe: reportType, dateFrom, dateTo });
+      if (request !== generation.current) return;
       if (result.dataKosong) {
         setError("Data tidak ditemukan untuk periode yang dipilih.");
         return;
@@ -152,9 +163,10 @@ export default function Laporan({ scope }: { scope: string }) {
       setCurrentPage(1);
       store.write([entry, ...history.filter((e) => e.id !== entry.id)].slice(0, HISTORY_MAX));
     } catch (e) {
+      if (request !== generation.current) return;
       setError(e instanceof ApiClientError ? e.message : "Gagal membuat laporan.");
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
   }, [reportType, selectedDate, selectedMonth, selectedYear, customDateFrom, customDateTo, history, store]);
 
@@ -234,7 +246,7 @@ export default function Laporan({ scope }: { scope: string }) {
                   {TYPE_TILES.map((t) => (
                     <button
                       key={t.key}
-                      onClick={() => { setReportType(t.key); setError(""); }}
+                      onClick={() => { setReportType(t.key); resetResult(); }}
                       className="p-4 rounded-lg border-2 transition-colors text-left"
                       style={{
                         borderColor: reportType === t.key ? GREEN : '#e5e7eb',
@@ -255,7 +267,7 @@ export default function Laporan({ scope }: { scope: string }) {
                     <div className="relative">
                       <DatePicker
                         value={selectedDate}
-                        onChange={(v) => setSelectedDate(v)}
+                        onChange={(v) => { setSelectedDate(v); resetResult(); }}
                         className="w-full px-4 py-3 pr-10 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
                         style={inputStyle}
                       />
@@ -271,7 +283,7 @@ export default function Laporan({ scope }: { scope: string }) {
                       <div className="relative">
                         <select
                           value={selectedMonth}
-                          onChange={(e) => setSelectedMonth(e.target.value)}
+                          onChange={(e) => { setSelectedMonth(e.target.value); resetResult(); }}
                           className="appearance-none w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 cursor-pointer"
                           style={inputStyle}
                         >
@@ -288,7 +300,7 @@ export default function Laporan({ scope }: { scope: string }) {
                       <div className="relative">
                         <select
                           value={selectedYear}
-                          onChange={(e) => setSelectedYear(e.target.value)}
+                          onChange={(e) => { setSelectedYear(e.target.value); resetResult(); }}
                           className="appearance-none w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 cursor-pointer"
                           style={inputStyle}
                         >
@@ -308,7 +320,7 @@ export default function Laporan({ scope }: { scope: string }) {
                     <div className="relative">
                       <select
                         value={selectedYear}
-                        onChange={(e) => setSelectedYear(e.target.value)}
+                        onChange={(e) => { setSelectedYear(e.target.value); resetResult(); }}
                         className="appearance-none w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 cursor-pointer"
                         style={inputStyle}
                       >
@@ -329,7 +341,7 @@ export default function Laporan({ scope }: { scope: string }) {
                         <DatePicker
                           value={customDateFrom}
                           max={customDateTo || undefined}
-                          onChange={(v) => { setCustomDateFrom(v); setError(""); }}
+                          onChange={(v) => { setCustomDateFrom(v); resetResult(); }}
                           className="w-full px-4 py-3 pr-10 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
                           style={inputStyle}
                         />
@@ -343,7 +355,7 @@ export default function Laporan({ scope }: { scope: string }) {
                         <DatePicker
                           value={customDateTo}
                           min={customDateFrom || undefined}
-                          onChange={(v) => { setCustomDateTo(v); setError(""); }}
+                          onChange={(v) => { setCustomDateTo(v); resetResult(); }}
                           className="w-full px-4 py-3 pr-10 rounded-lg border border-gray-300 focus:outline-none focus:ring-2"
                           style={inputStyle}
                         />

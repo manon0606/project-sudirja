@@ -1,7 +1,7 @@
 "use client";
 import { usePemuatan } from "./usePemuatan";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { hitungRetur } from "@/lib/retur-calculation";
+import { alasanTundaRetur, hitungRetur } from "@/lib/retur-calculation";
 import AdminSidebar from "./AdminSidebar";
 import { useOutsideClickClose } from "./useOutsideClickClose";
 import Modal from "./Modal";
@@ -592,12 +592,18 @@ interface OrderDetailModalProps {
 }
 
 function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
+  const tunda = alasanTundaRetur(order.asal, order.statusPengiriman);
   const [loadingRetur, setLoadingRetur] = useState(false);
   const [pesanRetur, setPesanRetur] = useState("");
   async function bukaRetur() {
     setLoadingRetur(true);
     try {
       const detail = await getPesanan(order.noPesanan, true);
+      const alasan = alasanTundaRetur(detail.asal, detail.statusPengiriman);
+      if (alasan) {
+        setPesanRetur(alasan);
+        return;
+      }
       const qty = detail.riwayatRetur?.qty;
       if (!qty) throw new Error();
       if (detail.items.every((i) => i.qty <= (qty[i.id] ?? 0))) {
@@ -795,7 +801,8 @@ function OrderDetailModal({ order, onClose, onRetur }: OrderDetailModalProps) {
         {/* Footer */}
         <div className="px-6 py-4 border-t border-gray-200 flex flex-wrap items-center gap-3">
           {pesanRetur && <p role="alert">{pesanRetur}</p>}
-          {(order.status === "Selesai" || order.status === "Dikembalikan" ||
+          {tunda && order.status !== "Dibatalkan" && <p className="text-sm text-gray-600">{tunda}</p>}
+          {!tunda && (order.status === "Selesai" || order.status === "Dikembalikan" ||
             (order.status === "Diproses" && order.metodeBayar.startsWith("Kredit"))) && (
             <button
               disabled={loadingRetur}

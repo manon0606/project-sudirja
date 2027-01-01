@@ -196,7 +196,7 @@ export interface ReturItemInput {
 }
 
 export interface CreateReturInput {
-  /** Nilai yang disetujui kasir. Opsional untuk antrean POS lama. */
+  /** Nilai yang disetujui kasir. Wajib untuk retur kredit POS, termasuk nol. */
   refundPratinjau?: number;
   qtyReturSebelumnya?: number;
   tipe: "semua" | "sebagian";

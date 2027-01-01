@@ -1,3 +1,11 @@
+import type { PesananAsal, StatusPengiriman } from "./pesanan-types";
+
+export function alasanTundaRetur(asal: PesananAsal, pengiriman: StatusPengiriman | null) {
+  return asal === "commerce" && pengiriman !== "Selesai"
+    ? "Retur pesanan online hanya dapat diproses setelah pengiriman selesai."
+    : null;
+}
+
 export interface RiwayatRetur {
   qty: Record<number, number>;
   nilai: number;

@@ -21,11 +21,8 @@ before(async () => {
   await login(ADMIN_USER, ADMIN_PASS);
 });
 
-/** Tanggal lokal hari ini dalam format YYYY-MM-DD (sama dengan fmt() server). */
-function lokalHariIni(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+function hariIniWib(): string {
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
 }
 
 function assertTitikHarian(p: { label: unknown; tanggal: unknown; total: unknown; jumlah: unknown }, ctx: string) {
@@ -81,7 +78,7 @@ test("TC-DASHBOARD-02 range=7 eksplisit → grafik 7 titik harian berurutan", as
       assert.ok(grafik[i - 1].tanggal < grafik[i].tanggal, `tanggal naik: ${grafik[i - 1].tanggal} < ${grafik[i].tanggal}`);
     }
   }
-  assert.equal(grafik[grafik.length - 1].tanggal, lokalHariIni(), "titik terakhir = hari ini (lokal server)");
+  assert.equal(grafik[grafik.length - 1].tanggal, hariIniWib(), "titik terakhir = hari ini (WIB)");
 });
 
 test("TC-DASHBOARD-03 pesanan terbaru maksimal 8 dengan bentuk item benar", async () => {
@@ -119,7 +116,7 @@ test("TC-DASHBOARD-05 range=30 → 200, range '30', grafik tepat 30 titik", asyn
   const grafik = data.grafik as Array<{ tanggal: string; total: number; jumlah: number }>;
   assert.equal(grafik.length, 30, "grafik 30 titik untuk rentang 30 hari");
   assert.match(grafik[0].tanggal, /^\d{4}-\d{2}-\d{2}$/);
-  assert.equal(grafik[grafik.length - 1].tanggal, lokalHariIni(), "titik terakhir = hari ini");
+  assert.equal(grafik[grafik.length - 1].tanggal, hariIniWib(), "titik terakhir = hari ini");
 });
 
 test("TC-DASHBOARD-06 range=year → 200, range 'year', grafik bulanan (≤ 12 titik)", async () => {

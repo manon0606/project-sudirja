@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
-import { tutupShift } from "@/lib/shift-service";
+import { tutupShift, ShiftError } from "@/lib/shift-service";
 import type { TutupShiftInput } from "@/lib/shift-types";
 
 /**
@@ -10,7 +10,7 @@ import type { TutupShiftInput } from "@/lib/shift-types";
  *
  * Menghitung rekap transaksi + kas pada jendela shift, lalu menyimpan
  * `closingBalance`, `setoran` (default = `rekap.harapanKas`), dan
- * `selisih = closingBalance − harapanKas`. Idempoten: shift yang sudah `Tutup`
+ * `selisih = closingBalance − harapanKas`. Pengiriman ulang dengan rincian identik
  * mengembalikan keadaan akhir tanpa menghitung ulang.
  */
 export async function POST(request: NextRequest) {
@@ -36,18 +36,20 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const shift = await tutupShift({
+    const { shift } = await tutupShift({
       kode,
       closingBalance: String(closingBalance),
-      setoran: typeof b.setoran === "string" && b.setoran.trim() ? b.setoran.trim() : null,
+      setoran: b.setoran == null ? null : String(b.setoran).trim(),
       catatan: typeof b.catatan === "string" && b.catatan.trim() ? b.catatan.trim() : null,
       clientRef: typeof b.clientRef === "string" && b.clientRef.trim() ? b.clientRef.trim() : null,
       closedAt: typeof b.closedAt === "string" && b.closedAt.trim() ? b.closedAt.trim() : null,
     });
     return ok(shift);
   } catch (error) {
-    const pesan = error instanceof Error ? error.message : "Terjadi kesalahan server.";
-    if (pesan.includes("tidak ditemukan")) return fail(404, "NOT_FOUND", pesan);
+    if (error instanceof ShiftError) {
+      if (error.message.includes("tidak ditemukan")) return fail(404, "NOT_FOUND", error.message);
+      return fail(422, "VALIDATION_ERROR", error.message);
+    }
     console.error("[shift/tutup] error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");
   }

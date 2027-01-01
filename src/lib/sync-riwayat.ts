@@ -1,6 +1,6 @@
 import "server-only";
 import type { RowDataPacket } from "mysql2/promise";
-import { withTransaction } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 
 /** Satu snapshot konsisten untuk setiap kelompok pesanan asal perangkat. */
 export function riwayatPos(ids: string[]) {
@@ -40,4 +40,19 @@ export function riwayatPos(ids: string[]) {
       })),
     }));
   });
+}
+
+// Angsuran dan retur ditambahkan, bukan ditimpa. ID dan jumlah mencakup
+// transaksi offline bertanggal mundur, termasuk commit yang tidak berurutan.
+export async function versiRiwayat(ids: string[]) {
+  const { rows } = await query<RowDataPacket[]>(
+    `SELECT p.local_id, p.id, p.no_pesanan, p.status,
+       (SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(k.id),0))
+        FROM kredit_pembayaran k WHERE k.pesanan_id=p.id) AS bayar,
+       (SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(r.id),0))
+        FROM retur_pesanan r WHERE r.pesanan_id=p.id AND r.status='Selesai') AS retur
+     FROM pesanan p WHERE p.local_id IN (?)`, [ids],
+  );
+  return Object.fromEntries(rows.map(p => [p.local_id,
+    JSON.stringify([p.id, p.no_pesanan, p.status, p.bayar, p.retur])]));
 }

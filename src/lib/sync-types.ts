@@ -131,6 +131,7 @@ export interface SyncPullResponse {
 
 /** Satu item di batch push. */
 export interface SyncPushItemResult {
+  code?: "RETUR_CONFLICT";
   /** Kunci dari perangkat (noPesanan / noRetur / clientRef) — untuk mencocokkan hasil. */
   key: string;
   status: "ok" | "failed";

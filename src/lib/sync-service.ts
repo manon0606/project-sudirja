@@ -25,6 +25,7 @@ import {
   addKreditPembayaranTx,
   createPesananTx,
   createReturTx,
+  KonflikRetur,
 } from "@/lib/pesanan-service";
 import { catatApproval } from "@/lib/pos-service";
 import { bukaShift, tutupShift, catatKas } from "@/lib/shift-service";
@@ -310,18 +311,40 @@ export async function pushBatch(input: SyncPushInput, sumber: "langsung" | "sink
         message: null,
       });
     } catch (e) {
-      hasilRetur.push(gagal(key, e));
+      const hasil = gagal(key, e);
+      if (e instanceof KonflikRetur) {
+        hasil.code = "RETUR_CONFLICT";
+        hasil.message = `Konflik retur ${key} (${induk}). ${e.message} Rekonsiliasi manual diperlukan.`;
+      }
+      hasilRetur.push(hasil);
     }
   }
 
-  for (const s2 of (input.shift ?? []) as SyncPushShift[]) {
-    const key = (s2.clientRef ?? "").trim();
-    const aksi = (s2.aksi ?? "").trim();
-    if (!key || !aksi) {
-      hasilShift.push({ key, status: "failed", duplicate: false, id: null, message: "aksi & clientRef wajib diisi." });
-      continue;
-    }
+  // Kegagalan satu shift tidak boleh menghalangi kasir lain dalam batch ini.
+  const tertahan = new Set<string>();
+  function tahanGagal(items: { kodeShift?: string | null }[], hasil: SyncPushItemResult[]) {
+    hasil.forEach((r, i) => {
+      const kode = items[i]?.kodeShift;
+      if (r.status === "failed" && typeof kode === "string") tertahan.add(kode.trim().toLowerCase());
+    });
+  }
+  tahanGagal(input.pesanan ?? [], hasilPesanan);
+  tahanGagal(input.kreditPembayaran ?? [], hasilKredit);
+  tahanGagal(input.retur ?? [], hasilRetur);
+  const gagalBuka = new Set<string>();
+  const shifts = (input.shift ?? []) as SyncPushShift[];
+  const teks = (nilai: unknown) => typeof nilai === "string" ? nilai.trim() : "";
+  const kasTerakhir = new Map<string, number>();
+  shifts.forEach((item, i) => {
+    if (teks(item?.aksi) === "kas") kasTerakhir.set(teks(item.kode).toLowerCase(), i);
+  });
+  for (const [index, s2] of shifts.entries()) {
+    const key = teks(s2?.clientRef);
+    const aksi = teks(s2?.aksi);
+    const grup = teks(s2?.kode).toLowerCase();
     try {
+      if (!key || !aksi) throw new Error("aksi & clientRef wajib diisi.");
+      if (gagalBuka.has(grup)) throw new Error("Pembukaan shift belum berhasil.");
       if (aksi === "buka") {
         const deviceId = (s2.deviceId ?? "").trim() || (input.deviceId ?? "").trim();
         const cashierUsername = (s2.cashierUsername ?? "").trim();
@@ -345,9 +368,9 @@ export async function pushBatch(input: SyncPushInput, sumber: "langsung" | "sink
         const closingBalance = Number(s2.closingBalance ?? NaN);
         if (!kode) throw new Error("kode shift wajib diisi untuk tutup shift.");
         if (!Number.isFinite(closingBalance) || closingBalance < 0) throw new Error("closingBalance harus angka ≥ 0.");
-        // Sudah Tutup → tutupShift mengembalikan keadaan akhir tanpa hitung ulang.
-        const { rows: cek } = await query<RowDataPacket[]>(`SELECT status FROM shift WHERE kode = ? LIMIT 1`, [kode]);
-        const sudahTutup = (cek as RowDataPacket[])[0]?.status === "Tutup";
+        if (tertahan.has(grup) || (kasTerakhir.get(grup) ?? -1) > index) {
+          throw new Error("Penutupan ditunda sampai transaksi dan kas shift berhasil disinkronkan.");
+        }
         const hasil = await tutupShift({
           kode,
           closingBalance: String(closingBalance),
@@ -356,7 +379,7 @@ export async function pushBatch(input: SyncPushInput, sumber: "langsung" | "sink
           clientRef: key,
           closedAt: typeof s2.closedAt === "string" && s2.closedAt.trim() ? s2.closedAt.trim() : null,
         });
-        hasilShift.push({ key, status: "ok", duplicate: sudahTutup, id: hasil.id, message: null });
+        hasilShift.push({ key, status: "ok", duplicate: hasil.duplicate, id: hasil.shift.id, message: null });
       } else if (aksi === "kas") {
         const kode = (s2.kode ?? "").trim();
         const tipe = (s2.tipe ?? "").trim();
@@ -365,9 +388,6 @@ export async function pushBatch(input: SyncPushInput, sumber: "langsung" | "sink
         if (!kode) throw new Error("kode shift wajib diisi untuk catat kas.");
         if (tipe !== "masuk" && tipe !== "keluar") throw new Error("tipe kas harus 'masuk' atau 'keluar'.");
         if (!Number.isFinite(jumlah) || jumlah <= 0) throw new Error("jumlah kas harus angka lebih dari nol.");
-        // catatKas idempoten pada clientRef — pengecekan ini hanya untuk flag duplicate.
-        const { rows: cekKas } = await query<RowDataPacket[]>(`SELECT id FROM shift_kas WHERE client_ref = ? LIMIT 1`, [key]);
-        const sudahAda = (cekKas as RowDataPacket[]).length > 0;
         const hasil = await catatKas({
           kode,
           tipe,
@@ -377,11 +397,13 @@ export async function pushBatch(input: SyncPushInput, sumber: "langsung" | "sink
           clientRef: key,
           occurredAt: typeof s2.occurredAt === "string" && s2.occurredAt.trim() ? s2.occurredAt.trim() : null,
         });
-        hasilShift.push({ key, status: "ok", duplicate: sudahAda, id: hasil.id, message: null });
+        hasilShift.push({ key, status: "ok", duplicate: hasil.duplicate, id: hasil.kas.id, message: null });
       } else {
-        hasilShift.push({ key, status: "failed", duplicate: false, id: null, message: "aksi shift harus 'buka', 'kas', atau 'tutup'." });
+        throw new Error("Aksi shift tidak dikenal.");
       }
     } catch (e) {
+      if (aksi === "buka") gagalBuka.add(grup);
+      tertahan.add(grup);
       hasilShift.push(gagal(key, e));
     }
   }

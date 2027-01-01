@@ -77,11 +77,15 @@ Response login/me `data.admin`: `{id,username,email,fullName,role,roleLabel,perm
 ### Integritas penjualan dan retur
 
 - Penjualan langsung mengunci stok per satuan. Jika stok kurang, server membatalkan seluruh transaksi dan mengembalikan HTTP 422. Tanpa `produkSatuanId`, server memilih satuan berdasarkan harga lalu ID dalam urutan naik.
+- Retur baru pesanan `commerce` (tunai maupun kredit, sebagian maupun penuh) memerlukan `statusPengiriman = "Selesai"`. Pelunasan saja tidak cukup. Server memeriksa status pada baris pesanan yang dikunci dalam transaksi. Penolakan menghasilkan HTTP 422 pada endpoint retur dan status `failed` pada entri sinkronisasi. Pengiriman ulang retur yang sudah diterima tetap diperiksa berdasarkan nomor dan rincian aslinya.
+- Untuk transaksi baru di POS, kebutuhan stok dijumlahkan per `produkSatuanId` di SQLite. Jika saldo kurang atau baris stok belum tersedia, POS menolak penyimpanan sebelum mengantrekan penjualan. Pemeriksaan ini tidak diterapkan ulang pada antrean lama saat push.
 - Sinkronisasi yang diautentikasi sebagai POS melalui `POST /pos/sync/push`, atau `POST /pesanan` dengan `localId` atau `noPesanan`, tetap mencatat penjualan yang sudah terjadi. `items[].selisihStok` menunjukkan jumlah yang tidak terpotong. Retur hanya memulihkan alokasi aktual. Pada data lama dengan `alokasi_stok IS NULL`, server memakai satuan asal atau satuan pertama jika hanya ID produk yang tersedia. Selisih historis tidak bisa direkonstruksi.
 - Gunakan kembali `localId` penjualan, `clientRef` pembayaran dan `noRetur` saat mencoba ulang transaksi yang sama. Batch memproses penjualan, angsuran, lalu retur. Jika nomor penjualan bentrok dan server menggantinya, pembayaran dan retur dalam batch yang sama mengikuti nomor baru. Periksa status tiap entri walaupun HTTP 200.
 - Klien desktop mengirim per entitas melalui `kirim_antrean_transaksi` di `sudirja-pos/src-tauri/src/sync.rs`. `sync_siap_kirim` di `db.rs` menahan angsuran dan retur selama pesanan belum tersinkronisasi, serta menahan retur jika angsuran pesanan itu tertunda. Nomor pengganti dari server diterapkan juga pada payload antrean anak yang belum selesai. Pengiriman antarentitas menggunakan permintaan HTTP terpisah.
 - Untuk pratinjau, `riwayatRetur` berisi `qty` per ID item pesanan, `nilai` kumulatif, `refund` kumulatif dan `terbayar`. Kirim `tipe` (`sebagian` atau `semua`), `alasan`, dan `items[]` berisi `pesananItemId`, `namaProduk`, `qty`, `harga`. ID harus milik pesanan. Tanpa ID, nama harus unik atau dapat dibedakan berdasarkan harga. Server menolak pilihan ambigu. Harga dapat berupa string numerik.
-- Backoffice menyertakan `refundPratinjau` dan `qtyReturSebelumnya` (jumlah seluruh barang yang pernah diretur). Jika nominal atau jumlah tersebut berubah, HTTP 422 membatalkan transaksi. Buka ulang pesanan untuk meninjau ulang. Keduanya opsional untuk kompatibilitas POS.
+- Backoffice menyertakan `refundPratinjau` dan `qtyReturSebelumnya` (jumlah seluruh barang yang pernah diretur). Jika nominal atau jumlah tersebut berubah, HTTP 422 membatalkan transaksi. Buka ulang pesanan untuk meninjau ulang.
+- POS mengirim kedua nilai sebagai angka. Untuk retur kredit, `refundPratinjau` wajib, termasuk jika nol. Antrean lama mengambil refund dari `returns.total_refund` lokal dan boleh tidak memiliki `qtyReturSebelumnya`. Retur nonkredit lama tetap dapat dikirim tanpa pratinjau.
+- Di `POST /pos/sync/push`, konflik menghasilkan HTTP 200 dengan `status: "failed"`, `code: "RETUR_CONFLICT"` dan pesan pada entri retur. Nominal yang berbeda, riwayat kuantitas yang berubah, atau penggunaan ulang nomor dengan rincian barang berbeda memerlukan rekonsiliasi. Tidak ada mutasi retur atau stok untuk entri tersebut. Angsuran yang sudah berhasil tetap tercatat. Saat mengirim ulang, pertahankan urutan item dan nominal asli.
 - `retur_item.subtotal` adalah nilai bersih setelah alokasi diskon proporsional dengan pembulatan kumulatif dua desimal. `totalRefund` adalah uang yang dikembalikan. Nilai retur mengurangi tagihan yang belum dibayar lebih dahulu. Untuk nonkredit tanpa rincian pembayaran dan tanpa nominal tunai positif, server menganggap total pesanan telah dibayar. Kredit memakai angsuran tercatat.
 - Daftar kredit menghitung `total` setelah retur, `totalDibayar` maksimal sebesar total bersih, dan `sisa` minimal nol. Riwayat angsuran tetap utuh. Retur kredit sebagian mempertahankan `Diproses` selama masih ada tagihan, lalu `Selesai` saat lunas. Retur penuh dan retur nonkredit menandai pesanan `Dikembalikan`. Gunakan sisa kuantitas per item untuk menentukan apakah retur berikutnya tersedia.
 - Laporan memotong nilai retur pada pesanan asal sampai batas akhir periode. Piutang juga memperhitungkan angsuran sampai batas itu. Migrasi tidak menghitung ulang nominal retur lama.
@@ -266,15 +270,29 @@ di Laporan keuangan. Create + read + delete (koreksi salah input = hapus, tanpa 
 | GET | `/laporan` | Generate laporan real-time. Params: `tipe=daily\|monthly\|yearly\|custom`, `dateFrom=YYYY-MM-DD` (daily: tanggal; monthly: `YYYY-MM`; yearly: `YYYY`), `dateTo` (custom). Response: `{id,tipe,periodeMulai,periodeAkhir,summary,rincian{penjualan,pembelian,konsinyasi,cashFlow,pengeluaran,modalAwal,hutang,piutang}}` |
 
 Definisi summary:
-- Penjualan offline & online (pesanan status ≠ Dibatalkan/Dikembalikan) → pemasukan.
-- Cash in per pesanan → pemasukan.
-- Pembelian (grand total incl. PPN, **termasuk pembelian kredit/tempo**), konsinyasi dibayar ke supplier, cash out, **pengeluaran pribadi (prive)** → pengeluaran.
+- Penjualan offline dan online dihitung bersih setelah retur sampai akhir periode. Pesanan dibatalkan dikecualikan. Pesanan berstatus `Dikembalikan` tetap masuk rincian karena retur dapat mencakup sebagian barang.
+- Kas masuk dari pesanan dan mutasi shift menambah pemasukan. Baris shift pada `cashFlow` memuat `kodeShift`, `noPesanan` kosong dan waktu `occurred_at`. Saldo buka dan setoran tidak dihitung lagi.
+- Pembelian (grand total incl. PPN, **termasuk pembelian kredit/tempo**), beban konsinyasi saat barang terjual, kas keluar pesanan dan shift, **pengeluaran pribadi (prive)** → pengeluaran.
 - **Laba bersih = totalPemasukan − totalPengeluaran.**
+- Rincian konsinyasi memisahkan nilai titipan pada tanggal masuk dan `totalDibayar` pada tanggal jual. Retur yang membalik beban diperhitungkan sampai akhir periode penjualan. `historis: true` menandai biaya dari saldo lama tanpa tanggal jual.
 
 Periode dihitung dalam WIB. Batas atas SQL adalah awal hari berikutnya
 (eksklusif). Pembayaran supplier, angsuran pelanggan dan retur memakai
 `created_at` masing-masing. `periodeAkhir` pada respons tetap menunjukkan
 akhir hari terakhir.
+
+Dashboard dan laporan memakai batas akhir yang sama untuk penjualan bersih.
+Penjualan tanggal 1 yang diretur tanggal 5 tetap utuh pada laporan tanggal 1.
+Pada periode tanggal 1–5, retur mengurangi nilai penjualan tanggal 1.
+Pada grafik dashboard, seluruh titik menggunakan akhir rentang yang dipilih.
+Pesanan yang seluruh unitnya sudah diretur tidak menambah jumlah pesanan
+atau produk terjual. Daftar aktivitas terbaru tetap menampilkan nilai pesanan asli.
+
+Rentang dashboard 7 dan 30 hari mencakup hari ini WIB. Rentang `year`
+dimulai pada 1 Januari hingga akhir hari ini. Pertumbuhan tahunan dibandingkan
+dengan tanggal yang sama tahun lalu, dengan 28 Februari sebagai pembanding
+untuk 29 Februari. Gunakan laporan `custom` dengan tanggal awal dan akhir
+yang sama untuk membandingkan angka.
 
 Posisi aset kumulatif hingga akhir periode laporan
 - `totalModalAwal` = Σ entri `modal_awal` s.d. akhir periode.
@@ -317,6 +335,26 @@ Pengiriman ulang kas dengan `clientRef` dan rincian kas yang sama tetap
 mengembalikan catatan sebelumnya setelah tutup. Perubahan shift, tipe,
 jumlah, pencatat, atau catatan dengan referensi lama ditolak.
 
+Pembukaan shift menggunakan kunci MySQL per database dengan batas tunggu
+lima detik. Gunakan `clientRef` yang sama saat mengulang pembukaan.
+Identitas perangkat, username, kode yang dikirim dan modal awal harus sama.
+Kas dan penutupan mengunci baris shift yang sama sampai transaksi selesai.
+Jika kas tercatat dahulu, rekap penutupan memuatnya. Jika penutupan selesai
+dahulu, mutasi baru ditolak.
+
+Pada `POST /shift/tutup`, kirim saldo fisik dalam `closingBalance`.
+`setoran` yang tidak diisi mengikuti `rekap.harapanKas`. Nilai nol eksplisit
+tetap nol. Saldo dan setoran yang dikirim harus nonnegatif dan maksimal
+dua angka desimal. Pengulangan harus memakai referensi, saldo, nilai setoran
+dan catatan yang sama. Perbedaan menghasilkan HTTP 422 tanpa mengubah hasil.
+
+Pada `POST /pos/sync/push`, baca status setiap entri walaupun HTTP 200.
+Penutupan berstatus `failed` jika ada kegagalan transaksi dengan `kodeShift`
+yang sama dalam batch itu atau masih ada mutasi kas setelah entri penutupan.
+POS menunggu pengakuan pembukaan sebelum mengirim kas, lalu menunggu
+pengakuan semua mutasi sebelum mengirim penutupan. Referensi transaksi
+yang sudah diakui tidak perlu dibuat ulang.
+
 ## Sinkronisasi POS
 
 ### Riwayat kredit dan retur
@@ -327,8 +365,14 @@ diterima server. Respons `data.pesanan` memuat `localId`, `noPesanan`, `status`,
 `pembayaran` dan `retur` selesai beserta item. ID yang tidak ditemukan tidak
 disertakan. POS memperingatkan pengguna jika daftar tidak lengkap.
 
-POS membaca semua kelompok pesanan tersinkron setiap putaran. Beban transfer
-bertambah mengikuti riwayat perangkat. Impor memakai ID server, `clientRef`
+Dengan `{"mode":"versi","localIds":["uuid-pesanan"]}` batasnya 2.000 ID.
+Respons `data.versi` memetakan ID ke penanda perubahan yang diperlakukan sebagai
+string utuh. Setiap putaran tetap memeriksa semua ID tersinkron, termasuk
+pesanan lama. POS mengambil detail untuk versi baru, berubah, atau tidak
+diketahui. Versi disimpan dalam transaksi SQLite yang sama dengan impor,
+kecuali ada konflik atau aksi terkait masih tertunda. Jika server lama
+menolak ukuran kelompok atau belum menyediakan versi, POS meminta detail
+seperti sebelumnya. Impor memakai ID server, `clientRef`
 angsuran dan `noRetur` untuk mengenali data yang sudah tercatat. Transaksi
 lokal yang belum diterima tetap di antrean. Penghapusan atau koreksi manual
 baris historis di database server tidak direplikasi oleh mekanisme ini.

@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { ok, fail, requireAdminOrPosKey } from "@/lib/api-helpers";
-import { catatKas } from "@/lib/shift-service";
+import { catatKas, ShiftError } from "@/lib/shift-service";
 import type { ShiftKasInput } from "@/lib/shift-types";
 
 /**
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
   if (!clientRef) return fail(422, "VALIDATION_ERROR", "clientRef wajib diisi (kunci idempotensi).");
 
   try {
-    const kas = await catatKas({
+    const { kas } = await catatKas({
       kode,
       tipe: tipe as "masuk" | "keluar",
       jumlah: String(jumlah),
@@ -50,10 +50,9 @@ export async function POST(request: NextRequest) {
     });
     return ok(kas, { status: 201 });
   } catch (error) {
-    const pesan = error instanceof Error ? error.message : "Terjadi kesalahan server.";
-    if (pesan.includes("tidak ditemukan")) return fail(404, "NOT_FOUND", pesan);
-    if (pesan.includes("clientRef") || pesan.includes("sudah ditutup") || pesan.includes("wajib diisi") || pesan.includes("harus")) {
-      return fail(422, "VALIDATION_ERROR", pesan);
+    if (error instanceof ShiftError) {
+      if (error.message.includes("tidak ditemukan")) return fail(404, "NOT_FOUND", error.message);
+      return fail(422, "VALIDATION_ERROR", error.message);
     }
     console.error("[shift/kas] error:", error);
     return fail(500, "INTERNAL_ERROR", "Terjadi kesalahan server. Coba lagi nanti.");

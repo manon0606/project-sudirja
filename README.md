@@ -227,6 +227,17 @@ ditarik dari server tidak mengubah kas shift lokal atau mengembalikan stok
 untuk kedua kalinya. Periksa peringatan di Pengaturan setelah sinkronisasi.
 Waktu transaksi lama yang sudah diterima server tidak diubah otomatis.
 
+## Konsistensi laporan dan stabilitas POS (tahap 12)
+
+Dashboard dan laporan menghitung penjualan bersih berdasarkan retur yang
+sudah terjadi sampai akhir periode WIB. Lihat [aturan periode laporan](docs/ADMIN_API.md)
+untuk cara membandingkan nilai antarperiode.
+
+Di POS, saat sinkronisasi memperbarui saldo kredit, hanya hasil pembacaan
+terbaru yang digunakan. Jika riwayat gagal dibaca, gunakan **Muat ulang
+riwayat** sebelum mencatat pembayaran. Tahap ini tidak menambah migrasi
+database atau mengubah kontrak sinkronisasi.
+
 ## Konvensi
 
 - Envelope API: `{ ok: true, data }` / `{ ok: false, error: { code, message } }`.
@@ -234,3 +245,94 @@ Waktu transaksi lama yang sudah diterima server tidak diubah otomatis.
   `POST /pesanan` juga menerima API key POS (`X-API-Key`) saat mode online.
 - UI tombol aksi header memakai komponen shared `ActionButtons.tsx` agar
   konsisten (Export outline hijau `px-5 py-3`, Tambah solid hijau `px-6 py-3`).
+
+## Konflik refund kredit POS (tahap 13)
+
+Perbarui backoffice dan seluruh POS dalam satu jadwal rilis. Cadangkan SQLite
+sebelum pembaruan. Tidak ada migrasi tambahan. Backoffice baru menahan retur
+kredit dari POS lama yang belum mengirim nominal. POS baru mengambil nominal
+antrean lama dari retur di SQLite. Jangan mengosongkan antrean.
+
+Jika Pengaturan menampilkan konflik setelah sinkronisasi, catat nomor pesanan,
+nomor retur dan nominal pada perangkat. Cocokkan struk, kas yang benar-benar
+diserahkan, serta waktu dan jumlah angsuran dengan riwayat backoffice.
+Jangan membuat retur pengganti atau membayar ulang sebelum rekonsiliasi.
+
+POS menandai retur dengan `sync_status='conflict'`. Untuk pesanan tersebut,
+POS menahan perubahan riwayat, angsuran dan retur lanjutan. Retur yang belum
+diakui tetap di antrean dan dapat menahan sinkronisasi penutupan shift terkait.
+Pesanan lain tetap diproses. Tahap ini mendeteksi dan menahan konflik.
+Penyelesaian selisih dan pelepasan penanda memerlukan peninjauan manual
+oleh pengelola dengan dukungan teknis. Belum ada tombol penyelesaian di aplikasi.
+
+## Integritas shift, setoran dan antrean kas (tahap 14)
+
+Tidak ada migrasi baru. Gunakan skema tahap 10 dan pastikan pengguna MySQL
+aplikasi dapat memakai `GET_LOCK` dan `RELEASE_LOCK` pada server penulis yang
+sama. Rilis backoffice terlebih dahulu, lalu perbarui POS. Cadangkan SQLite
+dan pertahankan antrean yang belum terkirim.
+
+Satu akun hanya boleh memiliki satu shift aktif di backoffice dan pada setiap
+database lokal POS. Dua perangkat tanpa koneksi tidak dapat memeriksa status
+satu sama lain. Hindari memakai akun yang sama di dua perangkat offline.
+Jika pembukaan ditolak saat tersambung kembali, cocokkan kode shift dan
+waktu kerja dengan backoffice sebelum mencoba lagi. Data ganda historis
+tidak digabung atau ditutup otomatis.
+
+POS tetap bisa menutup shift secara lokal tanpa internet. Saat tersambung,
+POS menunggu konfirmasi kas sebelum mengirim penutupan dan menahan
+pembukaan berikutnya untuk kasir yang sama sampai penutupan dikonfirmasi.
+Antrean panjang diproses hingga 12 permintaan shift per putaran dan dilanjutkan
+pada sinkronisasi berikutnya. Periksa sisa antrean di Pengaturan dan cocokkan
+saldo, setoran, dan selisih dengan [kontrak API](docs/ADMIN_API.md).
+
+## Pengiriman, retur dan stok lokal (tahap 15)
+
+Retur pesanan online baru tersedia setelah pengiriman selesai, termasuk
+untuk pesanan kredit. Pesanan offline tetap dapat diretur tanpa pengiriman.
+Perubahan ini tidak mengubah status pesanan lama yang telanjur diretur.
+
+POS memeriksa stok SQLite sebelum membuka pembayaran dan saat menyimpan
+transaksi, termasuk pesanan manual. Bila jumlah melebihi stok lokal, kurangi
+jumlah atau sinkronkan stok. Bila stok satuan belum ada, sinkronkan sebelum
+menjual. Keranjang tetap tersedia bila transaksi ditolak.
+
+Pada retur lama, POS tetap langsung menambahkan jumlah yang diretur ke
+baris stok lokal yang tersedia. Saldo lokal dapat berbeda sementara dari
+backoffice jika transaksi lama tidak memotong seluruh jumlah terjual atau
+beberapa perangkat berjualan saat offline. Setelah antrean diakui, periksa
+saldo hasil sinkronisasi. Jangan menghapus antrean atau database perangkat.
+
+Tidak ada migrasi tambahan. Rilis backoffice dan perbarui aplikasi desktop
+beserta komponen Rust-nya. Pastikan sinkronisasi katalog dan stok berhasil
+sebelum kasir mulai berjualan.
+
+## Laporan keuangan dan riwayat POS (tahap 16)
+
+1. Cadangkan MySQL dan SQLite. Jeda penulisan transaksi di backoffice dan
+   sinkronisasi POS selama migrasi. Pertahankan antrean perangkat.
+2. Setelah migrasi tahap sebelumnya, jalankan
+   [migrasi beban konsinyasi](db/migrations/20270101000000_beban_konsinyasi.sql)
+   satu kali. Skrip ini terpisah dari berkas gabungan lama. Periksa bahwa
+   saldo lama sama dengan jumlah terjual sebelum menerima pesanan baru.
+3. Rilis backoffice baru sebelum membuka penulisan dan sinkronisasi. Perbarui
+   aplikasi desktop beserta Rust untuk mengaktifkan pemeriksaan versi.
+   Sinkronisasi pertama membaca detail untuk membentuk cache perangkat.
+
+Tanggal filter Pesanan, Pesanan Kredit, Retur dan Laporan mengikuti WIB.
+Buat ulang laporan untuk memperoleh perhitungan baru. Riwayat yang sudah
+tersimpan di browser tetap menampilkan hasil saat dibuat. Kas shift masuk
+dan keluar mengikuti waktu transaksi, termasuk ketika dikirim belakangan.
+Laporan menampilkan kode shift agar mutasi dapat dicocokkan dengan rekap.
+
+Beban konsinyasi baru mengikuti waktu penjualan dan harga beli dari alokasi
+barang saat transaksi dicatat. Retur atas titipan aktif membalik beban
+alokasi asal sampai batas akhir laporan. Periksa laporan hari penjualan dan
+periode yang mencakup retur untuk mencocokkan hasil dengan rincian.
+
+Data sebelum migrasi tanpa tanggal penjualan tetap memakai tanggal dokumen
+masuk dan ditandai **historis**. Retur pelanggan setelah titipan selesai
+tidak mengurangi beban yang telah diselesaikan dengan pemasok. Kedua kasus
+ini mempertahankan perilaku lama sampai ada keputusan perubahan kebijakan.
+Untuk penjualan offline, alokasi ditentukan dari titipan aktif saat pesanan
+diterima server. Sinkronkan semua perangkat sebelum menutup titipan.

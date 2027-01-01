@@ -1,9 +1,10 @@
 import "server-only";
+import { batasHariWib } from "@/lib/periode-wib";
 import { mutasiStok } from "@/lib/mutasi-stok";
 import { nomorDokumen } from "@/lib/nomor-dokumen";
 
 import { buatPengirimanTx, PengirimanActionError, prosesPengiriman } from "@/lib/pengiriman-service";
-import { hitungRetur, type RiwayatRetur } from "@/lib/retur-calculation";
+import { alasanTundaRetur, hitungRetur, type RiwayatRetur } from "@/lib/retur-calculation";
 import { getPool, query, execute, withTransaction } from "@/lib/db";
 import type { PoolConnection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type {
@@ -295,11 +296,11 @@ export async function listPesanan(
   }
   if (opts.dateFrom) {
     where.push("p.created_at >= ?");
-    params.push(`${opts.dateFrom} 00:00:00`);
+    params.push(batasHariWib(opts.dateFrom));
   }
   if (opts.dateTo) {
-    where.push("p.created_at <= ?");
-    params.push(`${opts.dateTo} 23:59:59`);
+    where.push("p.created_at < ?");
+    params.push(batasHariWib(opts.dateTo, true));
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
@@ -698,13 +699,13 @@ export async function createPesananTx(
 
     for (const it of items) {
       const { produkId, produkSatuanId, alokasi } = await alokasikanStok(conn, it, generated, sumber === "sinkron");
-      await conn.query(
-        `INSERT INTO pesanan_item (pesanan_id, produk_id, produk_satuan_id, nama_produk, qty, harga, subtotal, alokasi_stok)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      const [item] = await conn.query<ResultSetHeader>(
+        `INSERT INTO pesanan_item (pesanan_id, produk_id, produk_satuan_id, nama_produk, qty, harga, subtotal, alokasi_stok, konsinyasi_tercatat)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
         [result.insertId, produkId, produkSatuanId, it.namaProduk, it.qty, it.harga, it.harga * it.qty, JSON.stringify(alokasi)],
       );
       if (produkId != null) {
-        await catatTerjualKonsinyasi(conn, produkId, produkSatuanId, it.qty);
+        await catatTerjualKonsinyasi(conn, result.insertId, item.insertId, produkId, produkSatuanId, it.qty);
       }
     }
 
@@ -719,25 +720,32 @@ export async function createPesananTx(
 }
 
 /** Catat qty terjual ke konsinyasi aktif (first-in) utk produk & satuan tsb. */
-async function catatTerjualKonsinyasi(conn: PoolConnection, produkId: number, produkSatuanId: number | null, qty: number): Promise<void> {
+async function catatTerjualKonsinyasi(conn: PoolConnection, pesananId: number, itemId: number, produkId: number, produkSatuanId: number | null, qty: number): Promise<void> {
   if (qty <= 0) return;
   // Konsinyasi aktif yg itemnya memuat produk ini (dan satuan cocok bila ada).
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT ki.id, ki.qty_konsinyasi, ki.qty_terjual, ki.qty_dikembalikan, k.no_konsinyasi
+    `SELECT ki.id, ki.qty_konsinyasi, ki.qty_terjual, ki.qty_dikembalikan, k.no_konsinyasi,
+            ki.harga_beli, (SELECT nama FROM supplier WHERE id=k.supplier_id) AS supplier
      FROM konsinyasi_item ki
      JOIN konsinyasi k ON k.id = ki.konsinyasi_id AND k.status = 'aktif'
      WHERE ki.produk_id = ?
        AND (ki.produk_satuan_id = ? OR (? IS NULL AND ki.produk_satuan_id IS NULL))
-     ORDER BY k.tanggal ASC, k.id ASC FOR UPDATE`,
+     ORDER BY k.tanggal ASC, k.id ASC, ki.id ASC FOR UPDATE`,
     [produkId, produkSatuanId, produkSatuanId],
   );
   let sisa = qty;
-  for (const r of rows as Array<{ id: number; qty_konsinyasi: number; qty_terjual: number; qty_dikembalikan: number; no_konsinyasi: string }>) {
+  for (const r of rows) {
     if (sisa <= 0) break;
     const sisaKuota = Math.max(0, r.qty_konsinyasi - r.qty_terjual - r.qty_dikembalikan);
     const catat = Math.min(sisa, sisaKuota);
     if (catat > 0) {
       await conn.query(`UPDATE konsinyasi_item SET qty_terjual = qty_terjual + ? WHERE id = ?`, [catat, r.id]);
+      await conn.query(
+        `INSERT INTO beban_konsinyasi
+          (pesanan_id, pesanan_item_id, konsinyasi_item_id, no_konsinyasi, supplier_nama, harga_beli, qty)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [pesananId, itemId, r.id, r.no_konsinyasi, r.supplier ?? "", r.harga_beli, catat],
+      );
       sisa -= catat;
     }
   }
@@ -771,6 +779,7 @@ interface ItemAsli extends RowDataPacket {
   produk_id: number | null;
   produk_satuan_id: number | null;
   alokasi_stok: string | null;
+  konsinyasi_tercatat: number;
 }
 
 function cocokkanItem(items: ItemAsli[], id: number | null | undefined, nama: string, harga: number) {
@@ -811,16 +820,38 @@ async function bacaRiwayat(
   return { qty, nilai, terbayar: Math.max(0, terbayar), refund: Number(saldo.refund) };
 }
 
+export class KonflikRetur extends ReturError {}
+
+function cekRefund(input: CreateReturInput, nominal: number) {
+  if (input.refundPratinjau !== undefined && input.refundPratinjau !== nominal) {
+    throw new KonflikRetur(`Nominal retur berubah. Pratinjau Rp${input.refundPratinjau}, server Rp${nominal}. Periksa kembali sebelum mengembalikan dana.`);
+  }
+}
+
+function cekReturUlang(input: CreateReturInput, lama: ReturDTO) {
+  cekRefund(input, lama.totalRefund);
+  // Bandingkan juga isi retur nol rupiah. Dua retur kredit bisa sama-sama tanpa refund.
+  if (input.tipe !== lama.tipe || !Array.isArray(input.items) || input.items.length !== lama.items.length ||
+    lama.items.some((item, i) => {
+      const baru = input.items[i];
+      return !baru || baru.namaProduk !== item.namaProduk || angkaDari(baru.qty) !== item.qty ||
+        angkaDari(baru.harga) !== item.harga ||
+        (baru.pesananItemId != null && baru.pesananItemId !== item.pesananItemId);
+    })) {
+    throw new KonflikRetur("Nomor retur sudah tercatat dengan rincian berbeda.");
+  }
+}
+
 async function validasiItemRetur(conn: PoolConnection, order: RowDataPacket, input: CreateReturInput) {
   if (!Array.isArray(input.items) || !input.items.length) throw new ReturError("Item retur wajib diisi.");
   const [items] = await conn.query<ItemAsli[]>(
-    `SELECT id, nama_produk, qty, harga, produk_id, produk_satuan_id, alokasi_stok
+    `SELECT id, nama_produk, qty, harga, produk_id, produk_satuan_id, alokasi_stok, konsinyasi_tercatat
      FROM pesanan_item WHERE pesanan_id = ? ORDER BY id`, [order.id],
   );
   const riwayat = await bacaRiwayat(conn, order, items);
   const jumlahSebelumnya = Object.values(riwayat.qty).reduce((sum, qty) => sum + qty, 0);
   if (input.qtyReturSebelumnya !== undefined && input.qtyReturSebelumnya !== jumlahSebelumnya) {
-    throw new ReturError("Riwayat retur berubah. Tutup formulir dan buka ulang pesanan.");
+    throw new KonflikRetur("Riwayat retur berubah. Tutup formulir dan buka ulang pesanan.");
   }
   const terpakai = { ...riwayat.qty };
   const pilihan = input.items.map((it, index) => {
@@ -868,6 +899,12 @@ export async function createReturTx(
     const pesananId = (pesananRows as Array<{ id: number }>)[0]?.id;
     if (!pesananId) return null;
 
+    const order = pesananRows[0];
+    const kredit = order.metode_bayar.toLowerCase().startsWith("kredit");
+    if (!pencatat && kredit && input.refundPratinjau === undefined) {
+      throw new KonflikRetur("Nominal refund POS tidak tersedia. Periksa retur di perangkat asal.");
+    }
+
     // Penomoran DI DALAM transaksi dengan koneksi yang sama dengan INSERT-nya.
     const noRetur = (input.noRetur ?? "").trim().slice(0, 32) || (await generateNoRetur(conn));
 
@@ -878,17 +915,18 @@ export async function createReturTx(
       [noRetur],
     );
     if ((dupRows as RowDataPacket[]).length > 0) {
-      if (dupRows[0].pesanan_id !== pesananId) throw new ReturError("Nomor retur sudah dipakai pesanan lain.");
+      if (dupRows[0].pesanan_id !== pesananId) throw new KonflikRetur("Nomor retur sudah dipakai pesanan lain.");
       const sudah = await bacaReturByNo(conn, noRetur, pencatat);
+      if (sudah) cekReturUlang(input, sudah);
       return sudah ? { retur: sudah, created: false } : null;
     }
 
-    const order = pesananRows[0];
     if (order.status === "Dibatalkan") throw new ReturError("Pesanan sudah dibatalkan.");
+    // Periksa setelah retry identik, saat baris pesanan masih terkunci bersama alur pengiriman.
+    const tunda = alasanTundaRetur(order.asal_pesanan, order.status_pengiriman);
+    if (tunda) throw new ReturError(tunda);
     const { pilihan, subtotal, totalRefund, lengkap, sisaPiutang } = await validasiItemRetur(conn, order, input);
-    if (input.refundPratinjau !== undefined && input.refundPratinjau !== totalRefund) {
-      throw new ReturError("Nominal retur berubah. Tutup formulir dan buka ulang pesanan sebelum mengembalikan dana.");
-    }
+    cekRefund(input, totalRefund);
 
     const [result] = await conn.query<ResultSetHeader>(
       `INSERT INTO retur_pesanan (no_retur, pesanan_id, tipe, alasan, catatan, total_refund, kode_shift, created_at)
@@ -918,17 +956,19 @@ export async function createReturTx(
         }
         if (satuan != null) await mutasiStok(conn, satuan, qty, catatan);
       }
-      if (pi.produk_id != null) await batalkanTerjualKonsinyasi(conn, pi.produk_id, pi.produk_satuan_id, qty);
+      if (pi.konsinyasi_tercatat) {
+        await balikBebanKonsinyasi(conn, pi.id, result.insertId, sudah, qty);
+      } else if (pi.produk_id != null) {
+        await batalkanTerjualKonsinyasi(conn, pi.produk_id, pi.produk_satuan_id, qty);
+      }
     }
 
-    const kredit = order.metode_bayar.toLowerCase().startsWith("kredit");
     const commerce = order.asal_pesanan === "commerce";
     if (commerce && kredit) {
       await conn.query("UPDATE pengiriman SET status_pembayaran = ? WHERE pesanan_id = ?",
         [sisaPiutang ? "Belum Lunas" : "Lunas", pesananId]);
     }
-    const menunggu = commerce && order.status_pengiriman !== "Selesai";
-    const status = lengkap || !kredit ? "Dikembalikan" : sisaPiutang || menunggu ? "Diproses" : "Selesai";
+    const status = lengkap || !kredit ? "Dikembalikan" : sisaPiutang ? "Diproses" : "Selesai";
     await conn.query("UPDATE pesanan SET status = ? WHERE id = ?", [status, pesananId]);
 
     // Baca retur lengkap utk respons — pakai conn (koneksi transaksi) agar
@@ -961,13 +1001,37 @@ async function bacaReturByNo(conn: PoolConnection, noRetur: string, pencatat?: R
   );
 }
 
-/**
- * Batalkan hitungan qty terjual konsinyasi akibat retur (kebalikan
- * catatTerjualKonsinyasi). Hanya menyentuh konsinyasi AKTIF — yang sudah
- * 'selesai' dianggap sudah diselesaikan dengan supplier dan tidak ditarik
- * kembali. Urutan pengurangan mengikuti pencatatan (first-in), sehingga agregat
- * per produk+satuan tetap konsisten walau atribusi per konsinyasi tidak eksak.
- */
+/** Kembalikan hanya alokasi asal item, mengikuti urutan penjualan. */
+async function balikBebanKonsinyasi(
+  conn: PoolConnection, itemId: number, returId: number, sudah: number, qty: number,
+) {
+  const [alokasi] = await conn.query<RowDataPacket[]>(
+    `SELECT id, konsinyasi_item_id, qty FROM beban_konsinyasi
+     WHERE pesanan_item_id = ? AND retur_id = 0 ORDER BY id`, [itemId],
+  );
+  for (const bagian of alokasi) {
+    if (!qty) break;
+    const lewati = Math.min(sudah, bagian.qty);
+    sudah -= lewati;
+    const kembali = Math.min(qty, bagian.qty - lewati);
+    if (!kembali) continue;
+    qty -= kembali;
+    const [ubah] = await conn.query<ResultSetHeader>(
+      `UPDATE konsinyasi_item ki JOIN konsinyasi k ON k.id = ki.konsinyasi_id
+       SET ki.qty_terjual = ki.qty_terjual - ?
+       WHERE ki.id = ? AND k.status = 'aktif'`, [kembali, bagian.konsinyasi_item_id],
+    );
+    if (!ubah.affectedRows) continue;
+    await conn.query(
+      `INSERT INTO beban_konsinyasi
+        (pesanan_id, pesanan_item_id, konsinyasi_item_id, retur_id, no_konsinyasi, supplier_nama, harga_beli, qty)
+       SELECT pesanan_id, pesanan_item_id, konsinyasi_item_id, ?, no_konsinyasi, supplier_nama, harga_beli, ?
+       FROM beban_konsinyasi WHERE id = ?`, [returId, -kembali, bagian.id],
+    );
+  }
+}
+
+/** Retur pesanan lama hanya mengurangi saldo lama, tanpa mengambil alokasi baru. */
 async function batalkanTerjualKonsinyasi(
   conn: PoolConnection,
   produkId: number,
@@ -976,12 +1040,12 @@ async function batalkanTerjualKonsinyasi(
 ): Promise<void> {
   if (qty <= 0) return;
   const [rows] = await conn.query<RowDataPacket[]>(
-    `SELECT ki.id, ki.qty_terjual
+    `SELECT ki.id, ki.qty_terjual_lama AS qty_terjual
      FROM konsinyasi_item ki
      JOIN konsinyasi k ON k.id = ki.konsinyasi_id AND k.status = 'aktif'
      WHERE ki.produk_id = ?
        AND (ki.produk_satuan_id = ? OR (? IS NULL AND ki.produk_satuan_id IS NULL))
-     ORDER BY k.tanggal ASC, k.id ASC FOR UPDATE`,
+     ORDER BY k.tanggal ASC, k.id ASC, ki.id ASC FOR UPDATE`,
     [produkId, produkSatuanId, produkSatuanId],
   );
   let sisa = qty;
@@ -989,8 +1053,8 @@ async function batalkanTerjualKonsinyasi(
     if (sisa <= 0) break;
     const kembalikan = Math.min(sisa, r.qty_terjual);
     if (kembalikan > 0) {
-      await conn.query(`UPDATE konsinyasi_item SET qty_terjual = qty_terjual - ? WHERE id = ?`, [
-        kembalikan,
+      await conn.query(`UPDATE konsinyasi_item SET qty_terjual = qty_terjual - ?, qty_terjual_lama = qty_terjual_lama - ? WHERE id = ?`, [
+        kembalikan, kembalikan,
         r.id,
       ]);
       sisa -= kembalikan;
@@ -1100,11 +1164,11 @@ export async function listKredit(
   }
   if (opts.dateFrom) {
     where.push("p.created_at >= ?");
-    params.push(`${opts.dateFrom} 00:00:00`);
+    params.push(batasHariWib(opts.dateFrom));
   }
   if (opts.dateTo) {
-    where.push("p.created_at <= ?");
-    params.push(`${opts.dateTo} 23:59:59`);
+    where.push("p.created_at < ?");
+    params.push(batasHariWib(opts.dateTo, true));
   }
   const whereSql = `WHERE ${where.join(" AND ")}`;
 
@@ -1290,11 +1354,11 @@ export async function listRetur(
   }
   if (opts.dateFrom) {
     where.push("r.created_at >= ?");
-    params.push(`${opts.dateFrom} 00:00:00`);
+    params.push(batasHariWib(opts.dateFrom));
   }
   if (opts.dateTo) {
-    where.push("r.created_at <= ?");
-    params.push(`${opts.dateTo} 23:59:59`);
+    where.push("r.created_at < ?");
+    params.push(batasHariWib(opts.dateTo, true));
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
 

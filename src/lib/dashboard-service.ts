@@ -1,4 +1,6 @@
 import "server-only";
+import { fmtDt, WIB_OFFSET_MS, wibInstant } from "@/lib/periode-wib";
+import { returSampai } from "@/lib/retur-periode";
 
 import { query } from "@/lib/db";
 import type { RowDataPacket } from "mysql2/promise";
@@ -27,27 +29,24 @@ export function parseDashboardParams(q: URLSearchParams): DashboardParamsResult 
   return { ok: false, message: "Range harus 7, 30, atau year." };
 }
 
-/** Hitung rentang [from, to] & [prevFrom, prevTo] (periode sebelumnya utk pertumbuhan). */
-function resolveRange(range: "7" | "30" | "year", now = new Date()) {
-  const days = range === "30" ? 30 : range === "year" ? 365 : 7;
-  const end = new Date(now);
-  end.setHours(23, 59, 59, 999);
-  const start = new Date(now);
-  start.setDate(start.getDate() - (days - 1));
-  start.setHours(0, 0, 0, 0);
-
-  const prevEnd = new Date(start);
-  prevEnd.setMilliseconds(-1); // tepat sebelum start
-  const prevStart = new Date(prevEnd);
-  prevStart.setDate(prevStart.getDate() - (days - 1));
-  prevStart.setHours(0, 0, 0, 0);
-  return { start, end, prevStart, prevEnd };
+/** Rentang [mulai, batas) dalam UTC, mengikuti kalender toko di WIB. */
+export function periodeDashboard(range: "7" | "30" | "year", now = new Date()) {
+  const wib = new Date(now.getTime() + WIB_OFFSET_MS);
+  const y = wib.getUTCFullYear();
+  const m = wib.getUTCMonth();
+  const d = wib.getUTCDate();
+  const today = wibInstant(y, m, d);
+  const end = wibInstant(y, m, d + 1);
+  if (range === "year") {
+    // Pada 29 Februari bandingkan sampai akhir Februari tahun sebelumnya.
+    const hariLalu = Math.min(d, new Date(Date.UTC(y - 1, m + 1, 0)).getUTCDate());
+    return { today, start: wibInstant(y, 0, 1), end,
+      prevStart: wibInstant(y - 1, 0, 1), prevEnd: wibInstant(y - 1, m, hariLalu + 1) };
+  }
+  const days = Number(range);
+  const start = wibInstant(y, m, d + 1 - days);
+  return { today, start, end, prevStart: wibInstant(y, m, d + 1 - 2 * days), prevEnd: start };
 }
-
-const fmt = (d: Date) => {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
 
 interface AgregatRow extends RowDataPacket {
   total: string | number;
@@ -58,12 +57,10 @@ interface AgregatRow extends RowDataPacket {
 // sebelum dikelompokkan agar baris retur tidak menggandakan penjualan.
 const PENJUALAN_BERSIH = `(
   SELECT p.id, p.created_at,
-         GREATEST(0, p.total - COALESCE((SELECT SUM(ri.subtotal) FROM retur_pesanan rp
-           JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id), 0)) AS total,
+         GREATEST(0, p.total - ${returSampai("subtotal")}) AS total,
          (SELECT SUM(pi.qty) FROM pesanan_item pi WHERE pi.pesanan_id = p.id)
-           - COALESCE((SELECT SUM(ri.qty) FROM retur_pesanan rp
-             JOIN retur_item ri ON ri.retur_id = rp.id WHERE rp.pesanan_id = p.id), 0) AS qty
-  FROM pesanan p WHERE p.created_at >= ? AND p.created_at <= ? AND p.status <> 'Dibatalkan'
+           - ${returSampai("qty")} AS qty
+  FROM pesanan p WHERE p.created_at >= ? AND p.created_at < ? AND p.status <> 'Dibatalkan'
 ) p WHERE p.qty > 0`;
 
 async function agregatPenjualan(from: string, to: string): Promise<{ total: number; jumlah: number; produkTerjual: number }> {
@@ -71,7 +68,7 @@ async function agregatPenjualan(from: string, to: string): Promise<{ total: numb
     `SELECT COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah,
             COALESCE(SUM(p.qty),0) AS produk_terjual
      FROM ${PENJUALAN_BERSIH}`,
-    [from, to],
+    [to, to, from, to],
   );
   const r = rows[0] as AgregatRow & { produk_terjual: number };
   return { total: Number(r?.total ?? 0), jumlah: Number(r?.jumlah ?? 0), produkTerjual: Number(r?.produk_terjual ?? 0) };
@@ -79,20 +76,22 @@ async function agregatPenjualan(from: string, to: string): Promise<{ total: numb
 
 async function pelangganBaru(from: string, to: string): Promise<number> {
   const { rows } = await query<RowDataPacket[]>(
-    `SELECT COUNT(*) total FROM pelanggan WHERE created_at >= ? AND created_at <= ?`,
+    `SELECT COUNT(*) total FROM pelanggan WHERE created_at >= ? AND created_at < ?`,
     [from, to],
   );
   return Number(rows[0]?.total ?? 0);
 }
 
 /** Grafik penjualan per hari utk rentang (maks ~31 titik; year digabung per bulan). */
-async function grafikPenjualan(range: "7" | "30" | "year", from: string, to: string): Promise<GrafikPenjualanPoint[]> {
+async function grafikPenjualan(range: "7" | "30" | "year", start: Date, end: Date): Promise<GrafikPenjualanPoint[]> {
+  const from = fmtDt(start);
+  const to = fmtDt(end);
   if (range === "year") {
     const { rows } = await query<RowDataPacket[]>(
-      `SELECT DATE_FORMAT(p.created_at, '%Y-%m') AS bln, COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah
+      `SELECT DATE_FORMAT(DATE_ADD(p.created_at, INTERVAL 7 HOUR), '%Y-%m') AS bln, COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah
        FROM ${PENJUALAN_BERSIH}
        GROUP BY bln ORDER BY bln ASC`,
-      [from, to],
+      [to, to, from, to],
     );
     return (rows as Array<{ bln: string; total: number; jumlah: number }>).map((r) => {
       const [, m] = r.bln.split("-");
@@ -101,39 +100,31 @@ async function grafikPenjualan(range: "7" | "30" | "year", from: string, to: str
     });
   }
   const { rows } = await query<RowDataPacket[]>(
-    `SELECT DATE(p.created_at) AS tgl, COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah
+    `SELECT DATE_FORMAT(DATE_ADD(p.created_at, INTERVAL 7 HOUR), '%Y-%m-%d') AS tgl, COALESCE(SUM(p.total),0) AS total, COUNT(p.id) AS jumlah
      FROM ${PENJUALAN_BERSIH}
      GROUP BY tgl ORDER BY tgl ASC`,
-    [from, to],
+    [to, to, from, to],
   );
-  const map = new Map<string, { total: number; jumlah: number }>();
-  for (const r of rows as Array<{ tgl: string | Date; total: number; jumlah: number }>) {
-    const t = r.tgl;
-    const key = t instanceof Date ? fmt(t).slice(0, 10) : String(t).slice(0, 10);
-    map.set(key, { total: Number(r.total), jumlah: Number(r.jumlah) });
-  }
-  // Isi hari tanpa penjualan dgn 0.
+  const map = new Map(rows.map(r => [String(r.tgl), { total: Number(r.total), jumlah: Number(r.jumlah) }]));
+  // Kalender WIB untuk label grafik, terlepas dari zona waktu host.
   const out: GrafikPenjualanPoint[] = [];
-  const cursor = new Date(`${from.slice(0, 10)}T00:00:00`);
-  const endDate = new Date(`${to.slice(0, 10)}T00:00:00`);
+  const cursor = new Date(start.getTime() + WIB_OFFSET_MS);
+  const endDate = new Date(end.getTime() + WIB_OFFSET_MS);
   const bln = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-  while (cursor <= endDate) {
-    const key = fmt(cursor).slice(0, 10);
+  while (cursor < endDate) {
+    const key = fmtDt(cursor).slice(0, 10);
     const v = map.get(key) ?? { total: 0, jumlah: 0 };
-    out.push({ label: `${cursor.getDate()} ${bln[cursor.getMonth()]}`, tanggal: key, total: v.total, jumlah: v.jumlah });
-    cursor.setDate(cursor.getDate() + 1);
+    out.push({ label: `${cursor.getUTCDate()} ${bln[cursor.getUTCMonth()]}`, tanggal: key, total: v.total, jumlah: v.jumlah });
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return out;
 }
 
 /** Status pesanan HARI INI (untuk donut ringkasan). */
-async function statusHariIni(): Promise<DashboardStatusRingkasan> {
-  const now = new Date();
-  const from = `${fmt(now).slice(0, 10)} 00:00:00`;
-  const to = `${fmt(now).slice(0, 10)} 23:59:59`;
+async function statusHariIni(from: string, to: string): Promise<DashboardStatusRingkasan> {
   const { rows } = await query<RowDataPacket[]>(
     `SELECT p.status, COUNT(*) AS jumlah FROM pesanan p
-     WHERE p.created_at >= ? AND p.created_at <= ?
+     WHERE p.created_at >= ? AND p.created_at < ?
      GROUP BY p.status`,
     [from, to],
   );
@@ -173,19 +164,19 @@ function pct(cur: number, prev: number): number | null {
 }
 
 export async function getDashboard(params: { range: "7" | "30" | "year" }): Promise<DashboardDTO> {
-  const { start, end, prevStart, prevEnd } = resolveRange(params.range);
-  const fromS = fmt(start);
-  const toS = fmt(end);
-  const prevFromS = fmt(prevStart);
-  const prevToS = fmt(prevEnd);
+  const { start, end, prevStart, prevEnd, today } = periodeDashboard(params.range);
+  const fromS = fmtDt(start);
+  const toS = fmtDt(end);
+  const prevFromS = fmtDt(prevStart);
+  const prevToS = fmtDt(prevEnd);
 
   const [cur, prev, pelangganCur, pelangganPrev, grafik, statusHariIniData, terbaru] = await Promise.all([
     agregatPenjualan(fromS, toS),
     agregatPenjualan(prevFromS, prevToS),
     pelangganBaru(fromS, toS),
     pelangganBaru(prevFromS, prevToS),
-    grafikPenjualan(params.range, fromS, toS),
-    statusHariIni(),
+    grafikPenjualan(params.range, start, end),
+    statusHariIni(fmtDt(today), toS),
     pesananTerbaru(8),
   ]);
 

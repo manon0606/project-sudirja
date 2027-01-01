@@ -416,3 +416,30 @@ test("retur sebagian mengurangi saldo pengiriman kredit yang sudah diterima", as
   assert.equal((await cariPengiriman(d.noPesanan)).statusPembayaran, "Lunas");
   assert.equal(expectOk(await api("GET", `/pesanan/${d.noPesanan}`)).status, "Selesai");
 });
+
+for (const metodeBayar of ["Tunai", "Kredit"]) {
+  test(`retur commerce ${metodeBayar} menunggu pengiriman selesai tanpa mengubah stok`, async () => {
+    const d = await buatPengiriman({ metodeBayar });
+    const path = "/pesanan/" + d.noPesanan;
+    const kirim = (aksi: string) => api("PATCH", "/pengiriman/" + d.id, { aksi });
+    const stok = async () => Number(expectOk(await api("GET", "/stok/" + ctx.sku)).totalQty);
+    const awal = await stok();
+    const retur = (qty: number) => api("POST", path + "/retur", {
+      tipe: qty === 1 ? "sebagian" : "semua", alasan: "uji batas kirim",
+      items: [{ namaProduk: ctx.namaProduk, harga: 10000, qty }],
+    });
+    for (const status of ["Menunggu Kurir", "Diantar"]) {
+      const err = expectFail(await retur(1), 422, "VALIDATION_ERROR");
+      assert.match(err.message, /setelah pengiriman selesai/);
+      expectFail(await retur(2), 422, "VALIDATION_ERROR");
+      assert.equal(await stok(), awal);
+      assert.equal(expectOk(await api("GET", path)).statusPengiriman, status);
+      expectOk(await kirim(status === "Menunggu Kurir" ? "kirim" : "selesai"));
+    }
+    expectOk(await retur(1), 201);
+    assert.equal(await stok(), awal + 1);
+    expectOk(await retur(1), 201);
+    assert.equal(await stok(), awal + 2);
+    expectFail(await retur(1), 422, "VALIDATION_ERROR");
+  });
+}
